@@ -218,3 +218,59 @@ class PassedOn(GateCase):
         code, text = cli.run(["add", "Ship on Mondays", "--pasted"], self.root)
         self.assertEqual(code, 0, text)
         self.assertIn("someone else, not named", text)
+
+
+# ---- exam on 715405d ----------------------------------------------------------------------------
+
+class Round3StrikeReuse(GateCase):
+    TRACKED = dict(GateCase.TRACKED, **{
+        "prism.js": "x\n", "components.js": "x\n", "prism.min.js": "x\n", "CLAUDE.md": "never touch prism.js, see CLAUDE.md\n",
+        "components/prism-kotlin.js": "x\n", "components/prism-kotlin.min.js": "x\n"})
+    KOTLIN = "Do not change components/prism-kotlin.js until Rana says otherwise; Sam has a rewrite in flight"
+    NEW = "Never edit prism.js, components.js or any *.min.js by hand; they are generated"
+
+    def kotlin(self):
+        code, text = cli.run(["add", self.KOTLIN, "--why", "Sam rewrite", "--paths", "components/prism-kotlin.js",
+                              "--until", "Rana says otherwise"], self.root)
+        self.assertEqual(code, 0, text)
+        return text.split(" ")[1].rstrip(":")
+
+    def test_1_a_temporary_rule_is_never_struck_for_a_permanent_one(self):
+        kid = self.kotlin()
+        code, text = self.once("strike", "--new", self.NEW, "--why", "generated", "--paths", "prism.js", "components.js",
+                               "**/*.min.js")
+        self.assertEqual(code, 0, text)
+        self.assertNotIn(kid, text)
+        kotlin = self.entry(kid)
+        self.assertEqual((kotlin["state"], kotlin["block_paths"], kotlin["strikes"]), ("live", [], []))
+        mine = [e for e in store.load_all(self.root)[0] if e["id"] != kid]
+        self.assertEqual(len(mine), 1)
+        self.assertEqual(mine[0]["state"], "blocking")
+        self.assertEqual(mine[0]["until"], "")
+
+    def test_2_the_suggestion_comes_only_from_the_rule_text(self):
+        self.kotlin()
+        code, text = self.once("strike", "--new", self.NEW, "--why", "generated", "--paths", "prism.js")
+        self.assertEqual(code, 1, text)
+        self.assertIn("components.js", text)
+        self.assertIn("*.min.js", text)
+        for other in ("claude.md", "kotlin"):
+            self.assertNotIn(other, text.lower().split("record the group:", 1)[1])
+
+    def test_1b_sharing_a_file_name_with_a_temporary_rule_is_not_the_same_rule(self):
+        code, text = cli.run(["add", "Do not change prism.js or components.js while Sam's rewrite is in flight", "--why", "Sam",
+                              "--until", "Rana says otherwise"], self.root)
+        kid = text.split(" ")[1].rstrip(":")
+        code, text = self.once("strike", "--new", self.NEW, "--why", "generated", "--paths", "prism.js", "components.js",
+                               "**/*.min.js")
+        self.assertEqual(code, 0, text)
+        self.assertNotIn(kid, text)
+        self.assertEqual(self.entry(kid)["strikes"], [])
+
+    def test_1c_a_permanent_entry_on_the_same_rule_is_still_struck(self):
+        rid = self.rule("Never edit prism.js, components.js or any *.min.js by hand, they are generated")
+        code, text = self.once("strike", "--new", self.NEW, "--why", "again", "--paths", "prism.js", "components.js",
+                               "**/*.min.js")
+        self.assertEqual(code, 0, text)
+        self.assertIn(rid, text)
+        self.assertEqual(len(store.load_all(self.root)[0]), 1)

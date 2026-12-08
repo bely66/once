@@ -696,38 +696,22 @@ _GROUP_WORDS = re.compile(r"\.min\b|\bgenerated\b|\bevery\b|\ball (?:the |of the
                           r"\bdirector(?:y|ies)\b|\*", re.IGNORECASE)
 
 
-def _context_texts(root, raws, rule_text, context):
-    """The rule's words, the person's words, kept entries about the same files, and instruction-file lines about them."""
-    texts = [str(rule_text or ""), str(context or "")]
-    names = [os.path.basename(str(r)).lower() for r in raws if not cmdparse.has_glob(str(r))]
-    names = [n for n in names if len(n) >= 4]
-    if not names:
-        return texts
-    try:
-        for e in store.load_all(root)[0]:
-            if store.is_active(e) and any(n in str(e.get("what", "")).lower() for n in names):
-                texts += [str(e.get("what", "")), str(e.get("why", ""))]
-        import docs
-        import written
-        for rel in docs.instruction_files(root):
-            for _, line in written._lines(root, rel):
-                if any(n in line.lower() for n in names):
-                    texts.append(line)
-    except Exception:
-        pass
-    return texts
-
-
 def _group_globs(rel, texts):
     """When the texts name a group of files and not only `rel`: the globs for the group. Else []."""
     base = rel.rsplit("/", 1)[-1].lower()
     ext = base.rsplit(".", 1)[-1] if "." in base else ""
     others = []
     for text in texts:
+        for tok in re.findall(r"[\w./-]*\*[\w./*-]*", text):
+            tok = tok.rstrip(".,;")
+            if tok.strip("*/") and tok not in others:
+                others.append(tok)
+        text = re.sub(r"[\w./-]*\*[\w./*-]*", " ", text)
         for tok in _FILE_TOKEN.findall(text):
-            low = tok.lower().strip("./")
-            if low and low != base and low.rsplit("/", 1)[-1] != base and low not in others:
-                others.append(low)
+            tok = tok.strip("./")
+            low = tok.lower()
+            if tok and low != base and low.rsplit("/", 1)[-1] != base and tok not in others:
+                others.append(tok)
     group_word = any(_GROUP_WORDS.search(t) for t in texts)
     min_word = any(re.search(r"\.min\b", t, re.IGNORECASE) for t in texts)
     if not others and not group_word:
@@ -737,7 +721,7 @@ def _group_globs(rel, texts):
         g = tok if cmdparse.has_glob(tok) or "/" in tok else "**/" + tok
         if g not in globs:
             globs.append(g)
-    if min_word and ext:
+    if min_word and ext and not any(".min." in g for g in globs):
         globs.append("**/*.min.%s" % ext)
     folder = "/".join(rel.split("/")[:-1])
     if len(globs) == 1:   # only a group word: the folder is the group
@@ -763,7 +747,7 @@ def check_paths(root, raws, rule_text, one_file, name, args, context=""):
             raise Refused("files in .once/ are already protected. Give the files the rule is about")
         if not one_file and not cmdparse.has_glob(rel) and len(raws) == 1:
             if group_texts is None:
-                group_texts = _context_texts(root, raws, rule_text, context)
+                group_texts = [str(rule_text or "")]
             globs = _group_globs(rel, group_texts)
             if len(globs) > 1 or (globs and globs[0] != rel):
                 shown = " ".join(shlex.quote(g) for g in globs)
@@ -854,24 +838,19 @@ def _new_rule(a, text, root):
 
 
 def _existing_for(root, new_text, paths, cmds):
-    """A kept rule that already says this one: the same words, or the same files, or the same command."""
-    entries = [e for e in store.load_all(root)[0] if store.is_active(e) and e.get("kind") != "lesson"]
-    close = store.similar(entries, new_text, threshold=0.5)
+    """A kept rule that is the same rule: a permanent one that says the same thing, or forbids the same command.
+
+    Never a temporary rule (one with an end condition) and never a rule that only shares a word or a file name.
+    When unsure: None, and the new rule is created. Rules are never merged.
+    """
+    entries = [e for e in store.load_all(root)[0]
+               if store.is_active(e) and e.get("kind") != "lesson" and not e.get("until")]
+    close = store.similar(entries, new_text, threshold=0.7)
     if close:
         return close[0]
-    names = [os.path.basename(p).lower() for p in paths if not cmdparse.has_glob(p)]
-    names = [n for n in names if len(n) >= 4]
     for e in entries:
-        what = str(e.get("what", "")).lower()
-        if names and any(n in what for n in names):
+        if cmds and all(c in (e.get("block_cmds") or []) for c in cmds):
             return e
-        for p in paths:
-            rel = facts.relpath(root, p)
-            if rel and any(cmdparse.path_match(g, rel) for g in (e.get("block_paths") or []) + (e.get("paths") or [])):
-                return e
-        for c in cmds:
-            if c in (e.get("block_cmds") or []):
-                return e
     return None
 
 
@@ -899,8 +878,9 @@ def _strike_or_block(args, root, name):
             entry, reused = found, found["id"]
             a.new = None
     rule_text = new_text or entry["what"]
-    context = " ".join([a.why, entry["what"] + " " + entry["why"] if reused else ""])
-    paths = check_paths(root, _flat(a.paths, commas=True), rule_text, a.one_file, name, args, context)
+    if reused:
+        rule_text = entry["what"] + " " + new_text
+    paths = check_paths(root, _flat(a.paths, commas=True), rule_text, a.one_file, name, args)
     cmds = check_cmds(_flat(a.cmds), a.whole_program, name, args)
     allow = check_cmds(_flat(a.allow_cmds), True, name, args)
     if not (paths or cmds or (entry is not None and has_pattern(entry))):
