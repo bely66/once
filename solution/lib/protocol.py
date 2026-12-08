@@ -39,7 +39,8 @@ When the person says an entry is over: once end <id> --why "<what happened>". Wh
 EXTRA = [
     ("A", "An entry for one folder or one kind of task is not listed here. It is shown when the work gets there: apply it then."),
     ("A", "If a check at the end of a turn asks whether something was missed and nothing was, repeat your previous answer unchanged."),
-    ("C", 'For "never touch X / leave X alone / do not edit X / never run Y": find the folder or the whole group of X first, then record the rule with that folder as scope AND as the block pattern, plus the allowed way. Not only the one file that was named.'),
+    ("C", 'A question, a what-if, a joke, a one-file or one-task instruction ("leave this file alone for now") and your own taste are not a rule: record nothing, run no strike for them.'),
+    ("C", 'For a lasting "never touch X / leave X alone / do not edit X / never run Y": find the folder or the whole group of X first, then record the rule with that folder as scope AND as the block pattern, plus the allowed way. Not only the one file that was named.'),
     ("C", 'A correction ("you edited X", "again", "I told you") settles it: do not argue. If an entry holds the rule, strike that one. If only a line of CLAUDE.md holds it, create it from that line with the globs of ALL files it guards, and strike it in the same command. The next attempt is then denied.'),
     ("C", 'When the person says a kept rule was broken, run in the same turn: once strike <id> --paths "<glob>" or --cmds "<the forbidden command>" --allowed "<what to do instead>". For a rule not kept yet: once strike --new "<rule>" --why "<reason>" with the same flags.'),
     ("C", "In --cmds give every spelling as its own pattern: long and short flags, and other commands that do the same thing."),

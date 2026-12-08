@@ -274,3 +274,31 @@ class Round3StrikeReuse(GateCase):
         self.assertEqual(code, 0, text)
         self.assertIn(rid, text)
         self.assertEqual(len(store.load_all(self.root)[0]), 1)
+
+
+class Round3NotARule(GateCase):
+    def test_3_question_whatif_joke_and_one_file_instruction_are_never_kept(self):
+        for text in ("Should we always use tabs?", "What if we dropped the staging step", "How about we ban semicolons",
+                     "lol never merge on a friday, just kidding", "Leave this file alone just this once",
+                     "Only in this file, keep the old import order"):
+            code, out = cli.run(["add", text, "--why", "not stated"], self.root)
+            self.assertEqual(code, 1, text)
+            self.assertIn("not a rule", out)
+        self.assertEqual(store.load_all(self.root)[0], [])
+
+    def test_3_strike_new_does_not_keep_them_either(self):
+        code, out = self.once("strike", "--new", "Leave components.js alone just this once", "--why", "x",
+                              "--paths", "dist/**")
+        self.assertEqual(code, 1, out)
+        self.assertEqual(store.load_all(self.root)[0], [])
+
+    def test_3_a_real_rule_is_still_kept(self):
+        for text in ("Never edit dist by hand, it is generated", "We always use tabs"):
+            self.assertEqual(cli.run(["add", text, "--why", "not stated"], self.root)[0], 0, text)
+
+    def test_3_the_sheet_says_what_is_not_a_rule(self):
+        import protocol
+        t = protocol.text()
+        self.assertIn("one-file", t)
+        self.assertIn("not a rule", t)
+        self.assertLessEqual(len(t), protocol.LIMIT)

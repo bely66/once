@@ -104,6 +104,14 @@ def _no_glob(text):
     return re.sub(r"[*?\[\]{}!]", "", str(text or ""))
 
 
+_NOT_A_RULE = re.compile(
+    r"\?\s*$|^\s*(?:what if|what about|how about|suppose|imagine|should we|could we|would it|do we|can we|is it|are we)\b|"
+    r"\b(?:lol|haha|just kidding|jk)\b|\b(?:just this once|this once only|for this task|this task only|this file only|"
+    r"only in this file|only for this file|for this file only)\b",
+    re.IGNORECASE,
+)
+
+
 def _task_word(word):
     """A task is a kind of work, in plain words: commit, migration, db-migration, e2e."""
     if not word or len(word) > 40:
@@ -123,6 +131,10 @@ def _task_word(word):
 # YYYY-MM-DD date, names something code could check. The command asks once which form is meant.
 # With --until-said the text is kept exactly as written.
 _CHECKABLE = re.compile(r"(?<![A-Za-z0-9_-])(?:branch|tag)(?![A-Za-z0-9_-])|(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)", re.IGNORECASE)
+
+
+def kind_of_text_is_not_a_rule(what, kind):
+    return kind.strip().lower() != "lesson" and bool(_NOT_A_RULE.search(what))
 
 
 # --- add ---------------------------------------------------------------------------------
@@ -153,6 +165,11 @@ def cmd_add(args, root):
     what = " ".join(a.what).strip()
     if not what:
         raise Refused("nothing to keep. Example: %s" % EXAMPLE)
+
+    if kind_of_text_is_not_a_rule(what, a.kind):
+        raise Refused(
+            "this is a question, a what-if, a joke or an instruction for one file or one task, which is not a rule, so "
+            "nothing was kept. If the person did state a rule for the whole project, write it as a plain statement")
 
     # 1. Secrets first, before anything is built from the text.
     #    Every free text is checked, not only the main one.
