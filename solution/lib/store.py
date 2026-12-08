@@ -490,8 +490,8 @@ def _score(a, b):
     best = len(wa & wb) / float(len(wa | wb))
     ca, cb = content_words(a), content_words(b)
     shared = len(ca & cb)
-    if shared >= 2 and shared >= 0.5 * min(len(ca), len(cb)):
-        best = max(best, 0.7)   # two meaning words, and half of the shorter text: the same rule said another way
+    if shared >= 2 and shared >= 0.5 * min(len(ca), len(cb)) and shared >= 0.28 * len(ca | cb):
+        best = max(best, 0.7)   # two meaning words, half of the shorter text and a fair part of both: the same rule, said another way
     return best
 
 
