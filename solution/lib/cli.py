@@ -112,6 +112,20 @@ _NOT_A_RULE = re.compile(
 )
 
 
+_WE = {"we", "us", "team", "the team", "everyone", "all", "the project", "project", "maintainers", "the maintainers",
+       "the person", "me", "i", "user", "the user", "session", "observed in session"}
+
+
+def _someone_else(who, person):
+    """True when --who names a person other than the one at the keyboard."""
+    who = re.sub(r"\s+", " ", str(who or "")).strip().lower()
+    if not who or who in _WE:
+        return False
+    mine = set(re.findall(r"\w+", str(person or "").lower()))
+    first = re.findall(r"\w+", who)
+    return bool(first) and not (mine & set(first))
+
+
 def _task_word(word):
     """A task is a kind of work, in plain words: commit, migration, db-migration, e2e."""
     if not word or len(word) > 40:
@@ -188,6 +202,8 @@ def cmd_add(args, root):
     role = "third-party" if a.pasted else a.role.strip().lower()
     if role not in store.ROLES:
         raise Refused("--role is one of: %s (use third-party for text pasted from someone else)" % ", ".join(store.ROLES))
+    if role == "person" and kind != "lesson" and _someone_else(a.who, facts.person(root)):
+        role = "third-party"   # decided by another person: it came through this one. The code sees it, not the agent's wording
     when = facts.resolve_date(a.when) if a.when.strip() else facts.today()
     if not when:
         raise Refused("--when needs a date: YYYY-MM-DD, yesterday, last thursday, 3 days ago. Today is %s" % facts.today())
@@ -286,6 +302,8 @@ def cmd_add(args, root):
         line += " | replaced %s" % old["id"]
     if any(f["kind"] == "secret" for f in findings):
         line += " | a secret value was left out and only its name was kept"
+    if entry["role"] == "third-party":
+        line += " | came from: %s" % entry["source"]
     if not old and kind != "lesson":
         near = store.same_subject(entries, entry["what"], skip=(entry["id"],))
         if near:

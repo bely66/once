@@ -357,3 +357,22 @@ class Round3SameFact(GateCase):
         self.assertEqual(cli.run(["add", "Tests are named test_*.py and live under tests/", "--why", "x"], self.root)[0], 0)
         code, text = cli.run(["add", "Run the tests before every commit", "--why", "x"], self.root)
         self.assertEqual(code, 0, text)
+
+
+class Round3PassedOn(GateCase):
+    def test_6_marta_with_dana_decided_and_it_came_through_the_person(self):
+        code, text = cli.run(["add", "Minified themes are not committed", "--why", "they bloat the diff",
+                              "--who", "Marta (with Dana)"], self.root)       # no --pasted: the code sees the who
+        self.assertEqual(code, 0, text)
+        e = store.load_all(self.root)[0][0]
+        self.assertEqual((e["who"], e["role"]), ("Marta (with Dana)", "third-party"))
+        self.assertIn("decided by Marta (with Dana), passed on by Rana", e["source"])
+        self.assertIn("came from: pasted message: decided by Marta (with Dana), passed on by Rana", text)
+
+    def test_6_the_person_or_the_team_is_not_a_third_party(self):
+        for n, who in enumerate(("Rana", "rana", "the team", "we")):
+            code, text = cli.run(["add", "Rule number %d is kept" % n + "x" * n, "--why", "x", "--who", who,
+                                  "--keep-both"], self.root)
+            self.assertEqual(code, 0, text)
+            self.assertNotIn("came from", text)
+        self.assertTrue(all(e["role"] == "person" for e in store.load_all(self.root)[0]))
