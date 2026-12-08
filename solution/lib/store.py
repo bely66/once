@@ -18,6 +18,7 @@ import unicodedata
 import hashlib
 
 import facts
+import mirror
 import secretscan
 
 FORMAT = 1
@@ -208,7 +209,7 @@ def load_all(root):
     try:
         names = sorted(n for n in os.listdir(folder) if n.endswith(".md"))
     except OSError:
-        return entries, problems
+        names = []
     for name in names:
         path = os.path.join(folder, name)
         rel = ".once/entries/" + name
@@ -228,9 +229,37 @@ def load_all(root):
             problems.append(
                 "%s held a secret value. The value was masked and the rest of the entry is kept. Rotate the key." % rel
             )
+        if mirror.ahead(root, entry["id"]):
+            entry = _later(root, entry)
+        entries.append(entry)
+    # Entries of another branch or worktree of this clone. They are read, never written into this tree.
+    for entry_id in mirror.shown(root, [n[:-3] for n in names]):
+        try:
+            entry = parse(mirror.read(root, entry_id))
+        except ValueError:
+            continue
+        entry.update(id=entry_id, _file="", _mirror=True)
+        if secretscan.has_secret(render(entry), root):
+            clean(entry, root)
+            mirror.put(root, entry_id, render(entry), ahead=True)
         entries.append(entry)
     entries.sort(key=lambda e: (e.get("when", ""), e.get("id", "")))
     return entries, problems
+
+
+def _later(root, entry):
+    """The entry as it was changed while another branch was checked out, when it continues this file's history."""
+    try:
+        other = parse(mirror.read(root, entry["id"]))
+    except ValueError:
+        return entry
+    for name in ("history", "strikes"):
+        mine = entry.get(name) or []
+        if other[name][:len(mine)] != mine:
+            return entry   # the file went its own way: the file wins
+    other.update(id=entry["id"], _file=entry["_file"])
+    clean(other, root)
+    return other
 
 
 def _mask_file(root, folder, name, entry):
@@ -253,8 +282,10 @@ def _mask_file(root, folder, name, entry):
             entry["id"] = entry_id
             _atomic_write(os.path.join(folder, entry_id + ".md"), render(entry))
             os.unlink(old_path)
+            mirror.remove(root, name[:-3])
         else:
             _atomic_write(old_path, render(entry))
+        mirror.put(root, entry["id"], render(entry))
     except OSError:
         pass  # a read-only project: the masked entry is still the one in use
     entry["_file"] = ".once/entries/%s.md" % entry["id"] if entry["id"] else ".once/entries/" + name
@@ -344,8 +375,11 @@ def add(root, entry):
         entry["history"] = ["%s added, said by %s" % (facts.today(), entry.get("who") or "the person")]
     folder = _prepare(root)
     base = "%s-%s" % (entry["when"], slug(entry["what"]))
+    taken = mirror.shown(root, [n[:-3] for n in os.listdir(folder)])
     for n in range(1, 100):
         entry_id = base if n == 1 else "%s-%d" % (base, n)
+        if entry_id in taken:
+            continue
         path = os.path.join(folder, entry_id + ".md")
         try:
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)  # two sessions never share an id
@@ -362,6 +396,7 @@ def add(root, entry):
             except OSError:
                 pass
             raise
+        mirror.put(root, entry_id, render(entry))
         return findings
     raise Refused("too many entries with the same first words today")
 
@@ -373,8 +408,14 @@ def save(root, entry, event=None):
     if event:
         entry["history"] = list(entry.get("history") or []) + ["%s %s" % (facts.today(), _one_line(event))]
     findings = clean(entry, root)
-    folder = _prepare(root)
-    _atomic_write(os.path.join(folder, entry["id"] + ".md"), render(entry))
+    path = os.path.join(entries_dir(root), entry["id"] + ".md")
+    if entry.get("_mirror") and not os.path.exists(path):
+        if not mirror.put(root, entry["id"], render(entry), ahead=True):
+            raise Refused("the entry is on another branch and its copy could not be written. Nothing was changed")
+        return findings
+    _prepare(root)
+    _atomic_write(path, render(entry))
+    mirror.put(root, entry["id"], render(entry))
     return findings
 
 
@@ -384,6 +425,29 @@ def end(root, entry, reason, state="ended"):
         raise Refused("bad end state: %s" % state)
     entry["state"] = state
     return save(root, entry, "%s: %s" % (state, reason))
+
+
+def lost(root):
+    """Ids of entries that went missing, with no sign of whether a cleanup or the person removed them."""
+    try:
+        names = [n[:-3] for n in os.listdir(entries_dir(root)) if n.endswith(".md")]
+    except OSError:
+        names = []
+    return mirror.lost(root, names)
+
+
+def restore(root):
+    """Write the lost entries back into .once/entries/. Returns their ids."""
+    done = []
+    for entry_id in lost(root):
+        try:
+            entry = parse(mirror.read(root, entry_id))
+        except ValueError:
+            continue
+        entry["id"] = entry_id
+        save(root, entry, "restored with once restore")
+        done.append(entry_id)
+    return done
 
 
 # --- questions the tracks ask ----------------------------------------------------------

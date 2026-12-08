@@ -220,18 +220,18 @@ class CaseDenyTextGivesThePhrase(Corner):
     def test_the_deny_text_gives_the_exact_phrase_and_stays_short(self):
         rid = self.blocked()
         text = self.reason(self.edit(MIG))
-        self.assertIn("To allow it one time, the person types: approve override %s" % rid, text)
+        self.assertIn("type: approve override %s" % rid, text)
         for part in ("Applied migration files in db/migrations are immutable", "Rana", "they ran in prod",
                      "add a new migration file"):
             self.assertIn(part, text)
-        self.assertLess(len(text), 420 + len(rid))
+        self.assertLess(len(text), 500 + 2 * len(rid))
 
     def test_the_store_guard_gives_the_phrase_for_the_entry(self):
         rid = self.blocked()
         text = self.reason(self.bash("rm .once/entries/%s.md" % rid))
-        self.assertIn("the person types: approve override %s" % rid, text)
+        self.assertIn("type: approve override %s" % rid, text)
         text = self.reason(self.bash("rm -rf .once"))
-        self.assertIn("the person types: approve override <id>", text)
+        self.assertIn("type: approve override <id>", text)
 
 
 class CaseAOnceCallIsData(Corner):

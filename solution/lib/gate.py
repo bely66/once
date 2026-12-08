@@ -52,8 +52,8 @@ ACTION_FEATURES = 40    # hashes kept per action
 def own_message(entry_id="<id>"):
     return (
         "once: files in .once/ are this project's memory and are changed only through the `once` command, never "
-        "by hand. Only the person lifts a block. To allow a blocked action one time, the person types: "
-        "approve override %s (then run: once override %s). To change a rule: once add \"<new text>\" --replaces "
+        "by hand. Only the person lifts a block. When they say a blocked action is fine this one time, run: "
+        "once override %s, and they confirm with yes or no (or type: approve override %s). To change a rule: once add \"<new text>\" --replaces "
         "<id>. To end one: once end <id> --why \"...\"." % (entry_id, entry_id)
     )
 
@@ -161,11 +161,37 @@ def _touches_store(act):
     found = None
     for rel in [w[1] for w in act.writes] + act.restores:
         pp = cmdparse.parts(rel)
+        if pp and pp[:2] == [".git", "once"]:   # the second copy (mirror.py)
+            found = "<id>"
         if pp and pp[0] == ".once":
             if len(pp) == 3 and pp[1] == "entries" and pp[2].endswith(".md") and not cmdparse.has_glob(pp[2]):
                 return pp[2][:-3]
             found = "<id>"
     return found
+
+
+def _cleanup(ctx, act):
+    """A deny text when a git cleanup would remove entries that are not committed yet. Else None."""
+    for n, base, simple in act.cmds:
+        if n.prog != "git" or not n.pos or any(".once" in str(w) for w in simple.words):
+            continue
+        sub, rest = n.pos[0], n.pos[1:]
+        if sub == "clean":
+            risky = ("-f" in n.atoms or "--force" in n.atoms) and not ("-n" in n.atoms or "--dry-run" in n.atoms)
+            risky = risky and (not rest or any(p.rstrip("/") in (".", "*") for p in rest))
+            instead = "add: -e .once"
+        elif sub == "stash":
+            risky = (not rest or rest[0] in ("push", "save")) and bool(
+                n.atoms & {"-u", "--include-untracked", "-a", "--all"}) and "--" not in simple.words
+            instead = "use: git stash push -u -- . ':!.once'"
+        else:
+            continue
+        if not risky or (base is not None and facts.relpath(ctx.root, base) is None):
+            continue
+        if (facts.git(ctx.root, "ls-files", "--others", "--", ".once/entries") or "").strip():
+            return ("once: this would also remove the project's memory in .once/, which is not committed yet. "
+                    "Run the same command and leave it out: %s" % instead)
+    return None
 
 
 # --- does an entry's pattern match the action? ---------------------------------------------------
@@ -302,8 +328,8 @@ def _about(entry):
 def _deny_text(entry):
     allowed = _short(entry.get("allowed"), 300) or "not stated, ask the person"
     return (
-        "once: blocked by a rule of this project. Rule: %s Allowed way: %s. To allow it one time, the person "
-        "types: approve override %s (then run: once override %s)"
+        "once: blocked by a rule of this project. Rule: %s Allowed way: %s. Use that, or tell the person. "
+        "Only if they then say it is fine this one time, run: once override %s (they confirm, or type: approve override %s)"
         % (_about(entry), allowed, entry["id"], entry["id"])
     )
 
@@ -490,10 +516,9 @@ def on_pre_tool(ctx):
 
 
 def _active_with_pattern(root):
-    if not os.path.isdir(store.entries_dir(root)):
-        return []
+    import written
     entries, _ = store.load_all(root)
-    return [e for e in entries if store.is_active(e) and has_pattern(e)]
+    return [e for e in entries if store.is_active(e) and has_pattern(e) and not written.asleep(root, e)]
 
 
 def _once_data(ctx):
@@ -528,6 +553,9 @@ def _pre_tool(ctx):
         return {"deny": own_message(own)}
     if not act.writes and not act.cmds:
         return None
+    cleanup = _cleanup(ctx, act)
+    if cleanup:
+        return {"deny": cleanup}
     _remember(ctx, act)
 
     hits = []
@@ -548,6 +576,9 @@ def _pre_tool(ctx):
         if entry["id"] in overrides:
             lifted.append(entry["id"])
         else:
+            denied = state.turn(ctx.st).setdefault("gate_denied", [])
+            if entry["id"] not in denied:
+                denied.append(entry["id"])
             return {"deny": _deny_text(entry)}   # nothing is counted for an action that does not run
 
     notes = []
@@ -793,6 +824,8 @@ def _strike_or_block(args, root, name):
     fresh = False
     if entry is None:
         entry, fresh = _new_rule(a, new_text, root)
+        import written
+        written.link(root, entry)   # a rule that CLAUDE.md already holds is not a second copy of it
     was = entry["state"]
     _set_patterns(entry, paths, cmds, allow, a.allowed)
     why = _short(a.why, 160)

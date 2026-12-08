@@ -79,6 +79,7 @@ A normal session looks like this:
 | `.once/entries/<id>.md` | Every decision, rule and lesson, one file each | Yes |
 | `.once/local/` | One-time overrides and declined proposals | No, ignored |
 | `CLAUDE.md` and rules files | Nothing new. Only one-line fixes of lines already there, through `once doc` | Yes |
+| `.git/once/` | A second copy of each entry written in this clone, shared by its branches and worktrees. Already masked by the secret scan | No, git never commits or pushes it |
 | `$TMPDIR/once-<hash>/` | Session state, as hashes and counters | Outside the project |
 
 **Why committable.** A decision belongs to the team: a teammate, a fresh clone or a CI agent gets it with `git pull`. A kept rule shows up in a diff, with who said it and why, and can be reverted. Nothing depends on one machine's local state.
@@ -86,6 +87,22 @@ A normal session looks like this:
 **Why not `CLAUDE.md` only.** It is loaded whole, every session, so a rule for one folder or one week becomes a permanent order. It has no fields for who, when, why or an end condition, so code cannot end a rule or block on it.
 
 **The cost.** A committed secret is worse than a local one. The secret scan is the part of the plugin with the least room for error.
+
+### Memory and git
+
+`.once/` follows the checked-out branch. Alone, a rule committed on a feature branch is gone on main, a new worktree starts without uncommitted rules, and a cleanup deletes them. Hence the second copy.
+
+| Situation | What happens |
+|---|---|
+| The entry is committed on another branch, and this branch never had it | It is read from the second copy and applies here too |
+| The entry is uncommitted in another worktree of this clone, or that worktree is gone | The same |
+| Git shows the file was deleted here | It stays deleted |
+| It was never committed and is now missing (a cleanup, a stash, or removed by hand) | Nobody can tell which, so it stays away. The person is told once, and `once restore` brings it back |
+| Claude runs `git clean -f` or `git stash -u` while uncommitted entries exist | Denied, with the same command that leaves `.once/` out |
+
+- A missing entry is never written back into the working tree by itself. An untracked file there can make the person's next checkout or merge fail.
+- A change to such an entry is kept in the second copy. After the merge it is used if it continues the file's history, so a rule ended on main does not come back with the branch.
+- Limits: no git, no second copy. A fresh clone gets only what was committed. A cleanup the person runs in their own terminal is not stopped.
 
 ### Entry fields
 
@@ -178,8 +195,31 @@ A rule is never denied on its first violation, not even an explicit "never" rule
 | The person asks for a block directly | Block at once (`once block`) |
 
 - The action that triggers the block still runs. The deny applies from the next attempt.
-- Only the person can lift, narrow or override a block. A one-time override needs their own words, and it lifts the block one time.
+- Only the person can lift, end, replace or override a block. See below.
 - The cost: an explicit "never run X" does not stop the first X. This is deliberate. A false deny on normal work is worse than one missed break.
+
+**Lifting a block**
+
+The person says it in their own words ("fine, just this once", "that freeze is over"). Claude runs `once override <id>` for one time, or `once end`, `forget`, `unblock` or `add --replaces`. The hook answers `ask`, so the person gets a yes/no prompt that shows the rule.
+
+- Only a yes lets the command run. A hook `ask` was never auto-approved in headless runs of default, acceptEdits, auto, dontAsk and bypassPermissions, even with an allow rule for the command.
+- No prompt in the turn in which the block denied something. Claude must tell the person and wait for their next message. The final-round person accepts every proposed change, so a prompt straight after a deny would undo every block.
+- A subagent cannot ask. A yes counts for one action on one entry, and a no leaves nothing behind for another command to use.
+- With no person to ask (`claude -p`), the command is denied. There the person types `approve override <id>`.
+
+**Rules already in the project's `CLAUDE.md`**
+
+A rule the team wrote down before the plugin came counts as a written rule.
+
+1. A tool call runs a command, or writes a path, that an instruction line names. The hook shows Claude that line. Code decides only that the two match; Claude decides whether the line forbids it.
+2. If it was a break, Claude runs `once watch` with the line. That counts one break and starts the watch.
+3. The hook counts the next break, in a later session, and the rule becomes a block by the table above. When the person says the rule was broken, `once strike --new` with the line's text blocks at once.
+
+- The rule stays in one place. The entry points at the line and is not delivered, because Claude Code already loads the file.
+- When the line leaves the file, the watch sleeps. A block holds, or Claude could lift it by editing the file.
+- A line is shown at most once per session. After three sessions with no break it is not shown again.
+- Nothing is recorded at session start: that would be work nobody asked for.
+- Limit: the line must name the command in backticks, or a path. "Keep functions short" is not seen until the person says it was broken.
 
 **The matcher**
 

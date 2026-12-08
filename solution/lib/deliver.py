@@ -277,8 +277,10 @@ def command_facts(ctx, command):
 # --- which entries, in which order ------------------------------------------------------------
 
 def _active(root):
+    import written
     entries, _ = store.load_all(root)
-    return [e for e in entries if store.is_active(e)]
+    # A watched line of CLAUDE.md is loaded by the host: delivering it too would say it twice.
+    return [e for e in entries if store.is_active(e) and not written.in_file(root, e) and not written.asleep(root, e)]
 
 
 def _mtime(root, entry):

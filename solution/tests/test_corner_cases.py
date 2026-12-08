@@ -154,7 +154,7 @@ class OwnBlock(Case):
         for command in ("once end %s" % rid, "once forget %s" % rid, "once unblock %s --why x" % rid,
                         "once override %s --why x" % rid, 'once add "Edits are fine" --why x --replaces %s' % rid,
                         'once add "Edits are fine" --replaces=%s' % rid):
-            self.assertIsNone(self.decision(command), command)
+            self.assertEqual(self.decision(command), "ask", command)
         self.assertEqual(self.decision("once end use-tabs"), "allow")
 
 

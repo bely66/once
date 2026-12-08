@@ -7,6 +7,11 @@
 Nothing here is needed for the memory to work: the folder can be deleted at
 any time. It never holds the person's text. Use h() for anything that came
 from a prompt, a command or its output.
+
+A state file is read whole and written whole. Hooks run at the same moment
+(two tool calls in parallel, a subagent starting while the main turn ends),
+so whoever reads and then writes holds lock(root) from the read to the write.
+Without it the last one to finish erases what the others recorded.
 """
 import hashlib
 import json
@@ -14,6 +19,14 @@ import os
 import re
 import tempfile
 import time
+
+try:
+    import fcntl
+except ImportError:  # no such module on this system: no lock, the old behaviour
+    fcntl = None
+
+LOCK_WAIT = 2.0   # seconds to wait for another hook. After that, carry on without the lock
+_held = {}        # lock file path -> [open file, depth], for this process
 
 
 def h(text):
@@ -29,6 +42,53 @@ def state_dir(root):
     except OSError:
         pass
     return path
+
+
+def lock(root):
+    """Hold this project's state for one read-change-write. Returns a token for unlock(), or None.
+
+    It never raises and never waits longer than LOCK_WAIT: with no lock the caller carries on,
+    as before. A second lock() in the same process only counts. The system frees the lock when
+    the process ends, so a hook that dies cannot leave it held.
+    """
+    if fcntl is None:
+        return None
+    try:
+        path = os.path.join(state_dir(root), "lock")
+        if path in _held:
+            _held[path][1] += 1
+            return path
+        f = open(path, "a")
+        deadline = time.time() + LOCK_WAIT
+        while True:
+            try:
+                fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.time() >= deadline:
+                    f.close()
+                    return None
+                time.sleep(0.005)
+        _held[path] = [f, 1]
+        return path
+    except Exception:
+        return None
+
+
+def unlock(token):
+    try:
+        held = _held.get(token)
+        if not held:
+            return
+        held[1] -= 1
+        if held[1] <= 0:
+            del _held[token]
+            try:
+                fcntl.flock(held[0].fileno(), fcntl.LOCK_UN)
+            finally:
+                held[0].close()
+    except Exception:
+        pass
 
 
 def _safe_name(session_id):

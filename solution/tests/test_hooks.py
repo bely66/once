@@ -260,5 +260,93 @@ class Wrapper(ProjectCase):
         self.assertIn(b"once add", out)
 
 
+class StateLock(ProjectCase):
+    """Hooks run at the same moment. None of them may erase what another recorded."""
+
+    def start(self, event, **data):
+        data.setdefault("cwd", self.root)
+        data["hook_event_name"] = event
+        proc = subprocess.Popen([RUN, event], stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd=self.root)
+        proc.stdin.write(json.dumps(data).encode("utf-8"))
+        proc.stdin.close()
+        return proc
+
+    def finish(self, procs):
+        outs = []
+        for proc in procs:
+            outs.append(proc.stdout.read().decode("utf-8"))
+            proc.stdout.close()
+            self.assertEqual(proc.wait(), 0)
+        return outs
+
+    def test_two_tool_calls_at_once_are_both_counted(self):
+        for n in range(4):
+            sid = "par%d" % n
+            self.finish([self.start("UserPromptSubmit", session_id=sid, prompt="read two files",
+                                    permission_mode="default")])
+            self.finish([self.start("PreToolUse", session_id=sid, tool_name="Read", permission_mode="default",
+                                    tool_input={"file_path": os.path.join(self.root, ".gitignore")}) for _ in range(3)])
+            self.assertEqual(state.turn(state.session(self.root, sid)).get("tools"), 3)
+
+    def test_a_subagent_start_beside_the_end_of_the_main_turn_keeps_its_record(self):
+        cli.run(["add", "Every list endpoint uses cursor pagination", "--why", "offset timed out"], self.root)
+        for n in range(4):
+            sid = "sub%d" % n
+            self.finish([self.start("SessionStart", session_id=sid, source="startup")])
+            self.finish([self.start("UserPromptSubmit", session_id=sid, prompt="what do we use for lists?",
+                                    permission_mode="default")])
+            outs = self.finish([
+                self.start("SubagentStart", session_id=sid, agent_id="a1", agent_type="general-purpose"),
+                self.start("PostToolUse", session_id=sid, tool_name="Agent", tool_input={"prompt": "x"},
+                           tool_response={"status": "async_launched"}, permission_mode="default"),
+                self.start("Stop", session_id=sid, stop_hook_active=False, last_assistant_message="started it",
+                           permission_mode="default"),
+            ])
+            self.assertIn("cursor pagination", outs[0])
+            self.assertEqual(len(state.session(self.root, sid).get("delivered_sub", [])), 1)
+
+    def test_a_lock_that_cannot_be_taken_does_not_stop_the_hook(self):
+        import fcntl
+        cli.run(["add", "We use pnpm, never npm", "--why", "one lockfile"], self.root)
+        old = state.LOCK_WAIT
+        state.LOCK_WAIT = 0.05
+        other = open(os.path.join(state.state_dir(self.root), "lock"), "a")
+        fcntl.flock(other.fileno(), fcntl.LOCK_EX)
+        try:
+            self.assertIsNone(state.lock(self.root))
+            answer = hooks.dispatch("SessionStart", {"session_id": "s1", "cwd": self.root, "source": "startup"})
+            self.assertIn("We use pnpm", answer["hookSpecificOutput"]["additionalContext"])
+            self.assertEqual(cli.main(["list"]), 0)
+        finally:
+            state.LOCK_WAIT = old
+            fcntl.flock(other.fileno(), fcntl.LOCK_UN)
+            other.close()
+
+    def test_the_lock_counts_inside_one_process_and_is_given_back(self):
+        first = state.lock(self.root)
+        second = state.lock(self.root)       # a command run from inside a hook must not wait for itself
+        self.assertTrue(first and second)
+        state.unlock(second)
+        state.unlock(first)
+        state.unlock(first)                  # once too often does nothing
+        state.unlock(None)
+        self.assertEqual(state._held, {})
+        again = state.lock(self.root)
+        self.assertTrue(again)
+        state.unlock(again)
+
+    def test_no_lock_module_or_no_folder_means_no_lock_and_no_error(self):
+        old = state.fcntl
+        state.fcntl = None
+        try:
+            self.assertIsNone(state.lock(self.root))
+            self.assertEqual(hooks.dispatch("Stop", {"session_id": "s1", "cwd": self.root}), {})
+        finally:
+            state.fcntl = old
+        self.assertIsNone(state.lock(None))
+        hooks.dispatch("Stop", {"session_id": "s1", "cwd": "/no/such/folder"})
+        self.assertEqual(state._held, {})
+
+
 if __name__ == "__main__":
     unittest.main()

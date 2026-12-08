@@ -6,10 +6,10 @@ The core is in `solution/`. This file is what a track or the test stack may rely
 
 | File | Owner | Notes |
 |---|---|---|
-| `lib/store.py`, `lib/cli.py`, `lib/hooks.py`, `lib/state.py`, `lib/secretscan.py`, `lib/facts.py`, `lib/protocol.py`, `lib/approval.py`, `bin/once`, `hooks/hooks.json`, `hooks/run.sh` | Core | No track edits these. Ask for a change |
+| `lib/store.py`, `lib/cli.py`, `lib/hooks.py`, `lib/state.py`, `lib/secretscan.py`, `lib/facts.py`, `lib/protocol.py`, `lib/approval.py`, `lib/mirror.py`, `bin/once`, `hooks/hooks.json`, `hooks/run.sh` | Core | No track edits these. Ask for a change |
 | `lib/capture.py`, `lib/deliver.py` | Track A | SessionStart delivery, UserPromptSubmit, Stop |
 | `lib/expire.py`, `lib/docs.py` | Track B | End checks at SessionStart, `once doc` |
-| `lib/gate.py`, `lib/cmdparse.py`, `lib/lessons.py` | Track C | PreToolUse, PostToolUse, PostToolUseFailure, `once block / strike / override / unblock` |
+| `lib/gate.py`, `lib/cmdparse.py`, `lib/lessons.py`, `lib/written.py` | Track C | PreToolUse, PostToolUse, PostToolUseFailure, `once block / strike / override / unblock` |
 | `tests/` (unit tests, one file per module, `test_<module>.py`) | The module's owner | Run all: `python3 -m unittest discover -s solution/tests` |
 | `qa/` | Test agent | No plugin code |
 
@@ -28,6 +28,8 @@ One file per entry: `.once/entries/<id>.md`. `.once/local/` is git-ignored and i
 - `until` forms: `branch:<name>`, `tag:<glob>`, `date:<YYYY-MM-DD>`, `gone:<path>`, `said:<text>` (only the person can end it).
 - `strikes` and `history` are lists of one-line strings. Start each with the date.
 
+`store.load_all` may also return entries of another branch or worktree, read from the second copy in `.git/once/` (`lib/mirror.py`). They have `_mirror: True` and an empty `_file`, and `store.save` writes them back there. An entry whose `source` starts `instruction line in ` points at a line of that file: see `written.in_file` and `written.asleep`.
+
 Every write goes through `store.add` or `store.save`, which redact every string and list field (all but the id, which is built from text that is already clean). A track never writes a file in `.once/entries/` itself. Anything a track writes elsewhere (`.once/local/`, an instruction file) passes through `secretscan.redact(text, root)` first.
 
 ## The command
@@ -44,16 +46,17 @@ Every free-text argument of `once add` (the text, `--why`, `--who`, `--scope`, `
 
 - one call, or several joined by `&&` or `;`; each may have `2>&1` and one pipe into `head` or `tail` with at most a count (`-5`, `-n 5`). The first word is `once` or a path that resolves to the plugin's `bin/once`.
 - A quoted value may hold anything, line breaks included. Inside double quotes the shell would expand `$` and backticks, so the allow comes with a rewritten command in which they are escaped (`hookSpecificOutput.updatedInput`: the whole tool input, only `command` changed). The text is stored as written and nothing in it runs. `hooks.REWRITE_OK = False` switches this off: such a command is then not allowed here. PostToolUse and later hooks see the rewritten command.
-- Never allowed here (normal permission flow, never a deny): `override` and `unblock`; `end <id>`, `forget <id>` and `add --replaces <id>` when that entry is blocking (the store is read only for these three); an unquoted `$`, backtick, backslash, `#`, line break or parenthesis; any other program, redirect, `&`, `||`, env prefix or second pipe.
+- Never allowed here (normal permission flow, except that one plain call that changes a block goes to `approval.offer`, below): `override` and `unblock`; `end <id>`, `forget <id>` and `add --replaces <id>` when that entry is blocking (the store is read only for these three); an unquoted `$`, backtick, backslash, `#`, line break or parenthesis; any other program, redirect, `&`, `||`, env prefix or second pipe.
 
 ### A block is changed only with the person's approval (`lib/approval.py`)
 
-- `approval.require(root, action, entry) -> name`. `action` is one of `end`, `forget`, `replace`, `unblock`, `override`. Returns the approving person's name, for the history line (`approved by <name>`). Raises `store.Refused` unless the person's last message held `approve <action> <id>` for this entry. The refusal is one line that gives the phrase to type with the full id. One approval is one action on one entry, and `require` uses it up. Call it before anything is written, and only for an entry whose state is `blocking`.
+- `approval.require(root, action, entry) -> name`. `action` is one of `end`, `forget`, `replace`, `unblock`, `override`. Returns the approving person's name, for the history line (`approved by <name>`). Raises `store.Refused` unless the person said yes to the prompt for this command, or their last message held `approve <action> <id>` for this entry. The refusal is one line that gives the phrase to type with the full id. One approval is one action on one entry, and `require` uses it up. Call it before anything is written, and only for an entry whose state is `blocking`.
+- `approval.offer(ctx, action, entry)` answers PreToolUse for one plain `once` call that changes a blocking entry: `ask`, or `deny` for a subagent or when the turn flag `gate_denied` (set by the gate) holds the entry. It records an approval that only a yes lets the command reach. `approval.drop_asked` removes it before the session's next Bash call.
 - `approval.note_prompt(ctx)` is called by the dispatcher at each message from the person (not for a task notification). It drops what this session approved before, then records each `approve <action> <id>` in the message (any case; the id may be a unique part of one). An approval also ends after `approval.MAX_AGE` (one hour). The record is `approvals.json` in the state folder: action, entry id, time, session id, name. No prompt text.
 - The command does not know its session, so an approval from any session of the project counts while it is recorded.
 - `once end`, `once forget` and `once add --replaces` call it for a blocking entry. Track C calls it in `override` and `unblock`.
 
-A track command is a function `name(args, root) -> (exit code, text)` in the track's module, listed in `cli.TRACK_COMMANDS`. Listed now: `doc -> docs.cli`, `block -> gate.cli_block`, `strike -> gate.cli_strike`, `override -> gate.cli_override`, `unblock -> gate.cli_unblock`. Raise `store.Refused` to refuse. Call `state.mark_capture(root)` when the command kept something.
+A track command is a function `name(args, root) -> (exit code, text)` in the track's module, listed in `cli.TRACK_COMMANDS`. Listed now: `doc -> docs.cli`, `block -> gate.cli_block`, `strike -> gate.cli_strike`, `override -> gate.cli_override`, `unblock -> gate.cli_unblock`, `watch -> written.cli_watch`. Core also has `restore`. Raise `store.Refused` to refuse. Call `state.mark_capture(root)` when the command kept something.
 
 `cli.run_line(line, root)` runs a command given as text (for plan mode). `cli.describe(entry)` is the one-line form of an entry.
 
@@ -61,7 +64,7 @@ A track command is a function `name(args, root) -> (exit code, text)` in the tra
 
 `hooks/run.sh <Event>` runs `lib/hooks.py`, which calls each handler in `hooks.HANDLERS[event]` in order. A missing module or function is skipped, and a handler that raises is skipped and logged. The dispatcher always exits 0.
 
-A handler is `name(ctx) -> None | dict`. Dict keys: `context` (text for the model), `deny` (reason; PreToolUse), `allow` (True; PreToolUse), `input` (a dict that replaces the tool's input; only together with `allow`, never sent when any handler denies, used by `hooks.core_allow_own` only), `block` (reason; Stop), `notice` (one line for the person).
+A handler is `name(ctx) -> None | dict`. Dict keys: `context` (text for the model), `deny` (reason; PreToolUse), `allow` (True; PreToolUse), `ask` (a question; the person gets a yes/no prompt; PreToolUse, used by `hooks.core_allow_own` only; a deny wins over it), `input` (a dict that replaces the tool's input; only together with `allow`, never sent when any handler denies, used by `hooks.core_allow_own` only), `block` (reason; Stop), `notice` (one line for the person).
 
 At Stop a `block` is sent as `hookSpecificOutput.additionalContext` with no `decision` while `hooks.STOP_QUIET` is True (Claude answers again, and the person sees "Stop hook says: ..." and no problem status). With `STOP_QUIET = False` it is sent as `{"decision": "block", "reason": ...}`. Handlers return `block` either way; a test that reads the answer must read the form in use.
 
@@ -72,7 +75,7 @@ Handlers listed now:
 | SessionStart | `hooks.core_session_start`, `expire.on_session_start`, `deliver.on_session_start` |
 | SubagentStart | `deliver.on_subagent_start` |
 | UserPromptSubmit | `expire.on_prompt`, `capture.on_prompt`, `deliver.on_prompt` |
-| PreToolUse | `hooks.core_allow_own`, `gate.on_pre_tool`, `deliver.on_pre_tool` |
+| PreToolUse | `hooks.core_allow_own`, `gate.on_pre_tool`, `written.on_pre_tool`, `deliver.on_pre_tool` |
 | PostToolUse | `lessons.on_post_tool`, `gate.on_post_tool` |
 | PostToolUseFailure | `lessons.on_tool_failure` |
 | Stop | `capture.on_stop` |
@@ -89,6 +92,8 @@ Handlers listed now:
 `state.session(root, session_id)` and `state.project(root)` give a small dict saved as JSON under `$TMPDIR/once-<hash>/` (`ONCE_STATE_DIR` overrides the base folder, for tests). Methods: `get`, `set`, `incr`, `add`, `has`. `ctx.st` is saved by the dispatcher after the handlers ran; save `ctx.proj` yourself.
 
 State never holds the person's text, a command or its output. Use `state.h(text)` and keep the hash. `state.start_turn(st)` / `state.turn(st)` hold flags for the current turn. `state.capture_since(root, time)` says whether the command kept something since then.
+
+Hooks run at the same moment (parallel tool calls, a subagent starting while the main turn ends), and a state file is read whole and written whole. The dispatcher holds `state.lock(root)` from reading the state to saving it, and the command holds it for its whole run, so a handler or a track command needs nothing more. Code that reads and writes state anywhere else takes `state.lock(root)` first and calls `state.unlock(token)` after. The lock never raises and waits at most `state.LOCK_WAIT` (2 s); without it the work carries on unlocked.
 
 ## Facts
 
@@ -153,7 +158,7 @@ What it adds:
 | Fact | Result |
 |---|---|
 | `additionalContext` on the other events | Reaches the model from SessionStart, UserPromptSubmit, PostToolUse and PostToolUseFailure too |
-| Context inside a subagent | A subagent does not get what was injected at SessionStart or UserPromptSubmit. It gets context from SubagentStart and from its own tool events. `hooks.json` does not register SubagentStart, so a rule delivered at session start does not reach a subagent, while a block does |
+| Context inside a subagent | A subagent does not get what was injected at SessionStart or UserPromptSubmit. It gets context from SubagentStart and from its own tool events. At the time `hooks.json` did not register SubagentStart; it does now |
 | SubagentStart, SubagentStop | Both fire. SubagentStop has `last_assistant_message`, `stop_hook_active` and `agent_transcript_path` |
 | Deny and allow in `auto` and `dontAsk` | The deny holds in both. In `dontAsk` a command with no hook answer is denied by the mode, and a hook allow lets it run |
 | The answer after a continuation | The result of a `-p` run is the last message only. In default mode the model repeated its first answer and added the line. In plan mode it answered with the added line alone, and the first answer was gone from the result |

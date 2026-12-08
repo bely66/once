@@ -6,13 +6,21 @@ own message, the exact phrase
 
     approve <action> <id>
 
-with action one of: end, forget, replace, unblock, override.
+with action one of: end, forget, replace, unblock, override, or by answering
+yes to the permission prompt the hook raises for that one command (offer).
 
-Code decides one fact here: the person's last message held that phrase. It
+The prompt is not raised in the turn in which that block denied something: the
+agent was just stopped, and the person has not spoken since. It must tell them
+first. Otherwise every block would turn into a question a busy person says yes
+to.
+
+Code decides facts only: the person's last message held that phrase, or the
+command ran after a prompt that only a yes lets through. It
 does not judge what the person meant. Text from a file, a command's output, a
 task notification or the command's own --why is never a message from the
 person, so it approves nothing.
 
+    offer(ctx, action, entry)      called at PreToolUse for a command that changes a block
     note_prompt(ctx)               called by the dispatcher at each message from the person
     require(root, action, entry)   called by a command before it changes a blocking entry
 
@@ -144,6 +152,52 @@ def _note_prompt(ctx):
     _write(root, kept)
 
 
+def offer(ctx, action, entry):
+    """The hook's answer for a command that changes a block: a yes/no prompt for the person, or a deny.
+
+    The host shows the prompt in every permission mode, also past an allow rule, and without a person it
+    denies. So the command runs only after a yes, and the approval recorded here is what it then finds.
+    After a no, the record is dropped before the next command can run (drop_asked).
+    """
+    entry_id = entry["id"]
+    if not ctx.agent_id and any(a.get("action") == action and a.get("id") == entry_id and not a.get("asked")
+                                for a in _read(ctx.root)):
+        return {"allow": True}   # they typed the phrase: no second question
+    denied = state.turn(ctx.st).get("gate_denied")
+    if ctx.agent_id:
+        return {"deny": "once: only the main conversation may ask the person to change a block. Leave it, and say so in your answer"}
+    if isinstance(denied, list) and entry_id in denied:
+        return {"deny": "once: this block just stopped you, and the person has not said anything since. Use the allowed "
+                        "way, or stop and tell the person what was blocked and why. If they answer that they want it, run this "
+                        "command again then"}
+    items = [a for a in _read(ctx.root) if not (a.get("asked") and a.get("session") == ctx.session_id)]
+    items.append({"action": action, "id": entry_id, "at": time.time(), "session": ctx.session_id,
+                  "who": ctx.person(), "asked": True})
+    _write(ctx.root, items)
+    does = {"override": "Allow this blocked action one time", "unblock": "Turn this block back into a reminder",
+            "end": "End this rule and its block", "forget": "Forget this rule and its block",
+            "replace": "Replace this rule and lift its block"}[action]
+    what = re.sub(r"\s+", " ", str(entry.get("what") or ""))[:240]
+    # Where nobody can answer a prompt (claude -p), the host denies with this text: it must say what works there.
+    return {"ask": '%s? Rule: "%s" (said by %s). If no prompt can be shown, the person types in their next message: %s'
+                   % (does, what, entry.get("who") or "the person", phrase(action, entry_id))}
+
+
+def drop_asked(ctx):
+    """A new command is about to run: an approval waiting on an earlier prompt was not given. Never raises."""
+    try:
+        if os.path.exists(_path(ctx.root)):
+            items = _read(ctx.root)
+            kept = [a for a in items if not (a.get("asked") and a.get("session") == ctx.session_id)]
+            if len(kept) != len(items):
+                _write(ctx.root, kept)
+    except Exception:
+        try:
+            os.unlink(_path(ctx.root))
+        except Exception:
+            pass
+
+
 def require(root, action, entry):
     """The name of the person who approved this action on this entry. Uses the approval up.
 
@@ -153,7 +207,8 @@ def require(root, action, entry):
     entry_id = str((entry or {}).get("id") or "")
     refusal = store.Refused(
         "%s is a block, and only the person can lift it. Do not change it, and do not work around it. "
-        "Tell the person that to allow this they type exactly: %s" % (entry_id or "this entry", phrase(action, entry_id))
+        "If the person asked for this, run the once command alone on its line, and they get a yes/no prompt. With no "
+        "prompt, they type exactly: %s" % (entry_id or "this entry", phrase(action, entry_id))
     )
     if action not in ACTIONS or not entry_id:
         raise refusal

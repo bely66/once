@@ -10,6 +10,7 @@ LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 
 sys.path.insert(0, LIB)
 
 import secretscan  # noqa: E402
+import written  # noqa: E402,F401  (before a test swaps one of the modules it uses for a stand-in)
 
 
 def fake(*parts):

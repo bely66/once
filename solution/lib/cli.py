@@ -35,6 +35,7 @@ TRACK_COMMANDS = {
     "strike": ("gate", "cli_strike"),
     "override": ("gate", "cli_override"),
     "unblock": ("gate", "cli_unblock"),
+    "watch": ("written", "cli_watch"),
 }
 
 LESSON_WHO = "observed in session"  # a lesson nobody said: the default --who for --kind lesson
@@ -327,6 +328,13 @@ def cmd_forget(args, root):
     return 0, "forgotten %s. It will not be brought up again" % entry["id"]
 
 
+def cmd_restore(args, root):
+    done = store.restore(root)
+    if not done:
+        return 0, "nothing to restore"
+    return 0, "restored %d: %s" % (len(done), ", ".join(done))
+
+
 def cmd_help(args, root):
     return 0, (
         "once add \"<text>\" --why \"<reason>\" [--who <name>] [--when <YYYY-MM-DD it was agreed>] [--kind decision|rule|lesson] [--paths <glob>] "
@@ -336,7 +344,9 @@ def cmd_help(args, root):
         "once list [--all] | once show <id> | once end <id> --why \"...\" | once forget <id>\n"
         "once strike <id> [--paths <glob>] [--cmds \"<command>\"] [--allowed \"<what to do instead>\"] "
         "(the person says a rule was broken) | once strike --new \"<rule>\" --why \"...\" | once block <id>\n"
-        "once override <id> --why \"<the person's words>\" | once unblock <id> --why \"...\" (only when the person asks)\n"
+        "once override <id> --why \"<the person's words>\" | once unblock <id> --why \"...\" (only when the person asks; they get a yes/no prompt)\n"
+        "once watch --file <file> --line \"<exact line>\" --cmds \"<command>\" (a rule in an instruction file was broken) "
+        "| once restore (bring back entries a git cleanup removed)\n"
         "once doc replace --file <file> --old \"<exact line>\" --new \"<line>\" | once doc remove | add | undo | check"
     )
 
@@ -347,6 +357,7 @@ COMMANDS = {
     "show": cmd_show,
     "end": cmd_end,
     "forget": cmd_forget,
+    "restore": cmd_restore,
     "help": cmd_help,
     "--help": cmd_help,
     "-h": cmd_help,
@@ -396,7 +407,11 @@ def run_line(line, root):
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     root = facts.project_root()
-    code, text = run(argv, root)
+    held = state.lock(root)  # a command may change session state while hooks of parallel calls run
+    try:
+        code, text = run(argv, root)
+    finally:
+        state.unlock(held)
     try:
         sys.stdout.write(text + "\n")
     except Exception:

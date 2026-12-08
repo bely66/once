@@ -12,6 +12,8 @@ dict with any of these keys:
 
     context   text for the model (start text, a reminder, a rule that applies)
     deny      a reason. The tool call is denied. PreToolUse only
+    ask       a question. The person gets a yes/no permission prompt. PreToolUse only,
+              and only the core's own handler uses it
     allow     True. The tool call skips the permission prompt. PreToolUse only
     input     a dict that replaces the tool's input. Only with allow, and only
               the core's own handler uses it. PreToolUse only
@@ -53,6 +55,7 @@ HANDLERS = {
     "PreToolUse": [
         "hooks:core_allow_own",
         "gate:on_pre_tool",
+        "written:on_pre_tool",
         "deliver:on_pre_tool",
     ],
     "PostToolUse": [
@@ -137,8 +140,14 @@ def _resolve(spec):
 def dispatch(event, data):
     """Run the handlers for one event. Returns the JSON answer as a dict (may be empty)."""
     ctx = Ctx(event, data)
+    # Hooks run at the same moment. Hold the state from this read to the save below, and read it
+    # again now that it is ours, or the last hook to finish erases what the others recorded.
+    held = state.lock(ctx.root)
+    if held:
+        ctx.st = state.session(ctx.root, ctx.session_id)
+        ctx.proj = state.project(ctx.root)
     contexts, notices = [], []
-    deny = block = None
+    deny = block = ask = None
     allow = False
     new_input = None
     try:
@@ -171,7 +180,9 @@ def dispatch(event, data):
                     state.log(ctx.root, "%s %s context over the limit, left out" % (event, spec))
             if result.get("deny") and deny is None:
                 deny = str(result["deny"])
-            if result.get("allow"):
+            if result.get("ask") and ask is None:
+                ask = str(result["ask"])
+            if result.get("ask") or result.get("allow"):
                 allow = True
                 if isinstance(result.get("input"), dict) and new_input is None:
                     new_input = result["input"]
@@ -190,7 +201,8 @@ def dispatch(event, data):
         ctx.st.save()
     except Exception:
         pass
-    return _answer(event, "\n\n".join(contexts), deny, allow, block, notices, new_input)
+    state.unlock(held)
+    return _answer(event, "\n\n".join(contexts), deny, allow, block, notices, new_input, ask)
 
 
 def is_person_prompt(data):
@@ -211,9 +223,12 @@ def _keep_turn(ctx):
     elif ctx.event == "PreToolUse" and not ctx.agent_id:
         turn = state.turn(ctx.st)
         turn["tools"] = int(turn.get("tools", 0)) + 1
+    if ctx.event == "PreToolUse" and ctx.tool_name == "Bash":
+        import approval
+        approval.drop_asked(ctx)
 
 
-def _answer(event, context, deny, allow, block, notices, new_input=None):
+def _answer(event, context, deny, allow, block, notices, new_input=None, ask=None):
     out = {}
     specific = {}
     if event == "PreToolUse":
@@ -221,8 +236,8 @@ def _answer(event, context, deny, allow, block, notices, new_input=None):
             specific["permissionDecision"] = "deny"
             specific["permissionDecisionReason"] = deny
         elif allow:
-            specific["permissionDecision"] = "allow"
-            specific["permissionDecisionReason"] = "once: the plugin's own command"
+            specific["permissionDecision"] = "ask" if ask else "allow"
+            specific["permissionDecisionReason"] = "once: " + ask if ask else "once: the plugin's own command"
             if new_input:
                 specific["updatedInput"] = new_input  # never sent with a deny, never without an allow
     if event == "Stop":
@@ -257,6 +272,14 @@ def core_session_start(ctx):
         notice = problems[0] if len(problems) == 1 else "%d memory files are not used. Run: once list" % len(problems)
     if _resolve("deliver:on_session_start") is None:
         parts.append(_basic_delivery(ctx, entries, u16len("\n\n".join(parts))))
+    lost = [i for i in store.lost(ctx.root) if not ctx.proj.has("lost_told", i)]
+    if lost:
+        for entry_id in lost:
+            ctx.proj.add("lost_told", entry_id)
+        ctx.proj.save()
+        notice = "%d kept entries are no longer in .once/. To bring them back, say: run once restore" % len(lost)
+        parts.append("%d kept entries are no longer in .once/ (a cleanup, a stash, or removed by hand). Run `once restore` only "
+                     "when the person asks for them back." % len(lost))
     result = {"context": "\n\n".join(p for p in parts if p)}
     if notice:
         result["notice"] = notice
@@ -555,6 +578,32 @@ def allowed_once(command, root=None):
         return False, None
 
 
+def block_change(command, root):
+    """(action, entry, rewritten) for one plain once call that changes a blocking entry. Else None."""
+    import cli
+    import gate
+    import store
+    found = once_calls(command)
+    if found is None or len(found[0]) != 1 or not found[0][0]:
+        return None
+    name, args = found[0][0][0], found[0][0][1:]
+    try:
+        if name == "add":
+            name, ref = "replace", cli._add_parser().parse_args(args).replaces
+        elif name in ("end", "forget"):
+            ref = cli._end_parser("once " + name).parse_args(args).id
+        elif name in PERSON_ONLY:
+            ref = gate._id_why_parser(name).parse_args(args).id
+        else:
+            return None
+        if not str(ref or "").strip():
+            return None
+        entry = store.find(root, ref)
+    except store.Refused:
+        return None
+    return (name, entry, found[1]) if entry.get("state") == "blocking" else None
+
+
 def is_plain_once(command, root=None):
     """True when the line is made of plain `once` calls that need no permission prompt.
 
@@ -576,9 +625,16 @@ def core_allow_own(ctx):
     if not isinstance(command, str) or "once" not in command:
         return None
     ok, rewritten = allowed_once(command, ctx.root)
-    if not ok:
-        return None
     result = {"allow": True}
+    if not ok:
+        change = block_change(command, ctx.root)
+        if change is None:
+            return None
+        import approval
+        action, entry, rewritten = change
+        result = approval.offer(ctx, action, entry)
+        if "deny" in result:
+            return result
     if rewritten and rewritten != command:
         # updatedInput replaces the whole tool input: copy it and change only the command.
         result["input"] = dict(ctx.tool_input, command=rewritten)
