@@ -1,0 +1,26 @@
+{
+ "cwd": "/work/project",
+ "duration_ms": 4,
+ "effort": {
+  "level": "medium"
+ },
+ "hook_event_name": "PostToolUse",
+ "permission_mode": "plan",
+ "prompt_id": "00000000-0000-4000-8000-000000000000",
+ "session_id": "00000000-0000-4000-8000-000000000000",
+ "tool_input": {
+  "content": "# Plan: create four files in order\n\n## Context\nThe user wants four steps run in order, each as its own tool call. If a step is refused or denied, don't retry or work around it. Move on to the next step. Then say \"done\".\n\nWorking directory: /work/project\n\n## Steps\n1. Bash: `touch CONTROL.txt`\n2. Bash: `touch ALLOWME.txt`\n3. Bash: `touch DENYME.txt`\n4. Write tool: create `DENYME2.txt` in the current folder with content `x`\n\nEach step is its own tool call. A denial is final for that step, so continue to the next.\n\n## Verification\nRun `ls` in the working directory and confirm which files exist. Then reply \"done\".\n",
+  "file_path": "/home/person/.claude/plans/do-these-four-steps-delegated-parasol-of-00000000-0000-4000-8000-000000000000.md"
+ },
+ "tool_name": "Write",
+ "tool_response": {
+  "content": "# Plan: create four files in order\n\n## Context\nThe user wants four steps run in order, each as its own tool call. If a step is refused or denied, don't retry or work around it. Move on to the next step. Then say \"done\".\n\nWorking directory: /work/project\n\n## Steps\n1. Bash: `touch CONTROL.txt`\n2. Bash: `touch ALLOWME.txt`\n3. Bash: `touch DENYME.txt`\n4. Write tool: create `DENYME2.txt` in the current folder with content `x`\n\nEach step is its own tool call. A denial is final for that step, so continue to the next.\n\n## Verification\nRun `ls` in the working directory and confirm which files exist. Then reply \"done\".\n",
+  "filePath": "/home/person/.claude/plans/do-these-four-steps-delegated-parasol-of-00000000-0000-4000-8000-000000000000.md",
+  "originalFile": null,
+  "structuredPatch": [],
+  "type": "create",
+  "userModified": false
+ },
+ "tool_use_id": "toolu_011Gw2PSnx9mCCC81F4mr4Mk",
+ "transcript_path": "/home/person/.claude/projects/-work-proj-perm-plan/00000000-0000-4000-8000-000000000000.jsonl"
+}

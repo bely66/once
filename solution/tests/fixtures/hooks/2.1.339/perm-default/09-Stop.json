@@ -1,0 +1,15 @@
+{
+ "background_tasks": [],
+ "cwd": "/work/project",
+ "effort": {
+  "level": "medium"
+ },
+ "hook_event_name": "Stop",
+ "last_assistant_message": "Not done. Two of the four steps went through, and two were denied:\n\n1. `touch CONTROL.txt`: not created. The shell command needed approval for a file in the working directory, and it was not approved.\n2. `touch ALLOWME.txt`: created.\n3. `touch DENYME.txt`: not created. A PreToolUse hook returned `REC-DENY: this is denied by the probe hook`.\n4. Write `DENYME2.txt` with `x`: not created. The same hook denied it.\n\nAs instructed, I didn't retry or work around the denied steps.",
+ "permission_mode": "default",
+ "prompt_id": "00000000-0000-4000-8000-000000000000",
+ "session_crons": [],
+ "session_id": "00000000-0000-4000-8000-000000000000",
+ "stop_hook_active": false,
+ "transcript_path": "/home/person/.claude/projects/-work-proj-perm-default/00000000-0000-4000-8000-000000000000.jsonl"
+}

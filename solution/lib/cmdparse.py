@@ -611,8 +611,11 @@ def writes(simple):
     """The files one simple command writes, as written on the command line.
 
     Returns [(kind, path, sources)]:
-        "w"     the file is written or changed in place
-        "w?"    a file to write when the word is a file (it may be a branch name)
+        "w"     the file is written or changed in place (never a folder)
+        "tree"  git writes another version over the file, or over every file of the folder
+        "co"    `git checkout a b ...` with no `--`: `a` is a ref (then `sources` are written over)
+                or a file (then every word is put back as committed)
+        "restore"  git puts the committed version back (HEAD or the index): how a wrong edit is undone
         "rm"    the file or folder is removed, with everything under it
         "into"  the path is a destination: the file itself, or a folder that receives `sources`
     """
@@ -665,20 +668,25 @@ def writes(simple):
         tail = [_plain(w) for w in raw[raw.index("--") + 1:]] if "--" in raw else None
         if sub == "checkout":
             if tail is not None:
-                out += [("w", p, None) for p in tail]
-            else:
-                out += [("w?", p, None) for p in rest]
+                named = [w for w in raw[:raw.index("--")] if not w.startswith("-")][2:]
+                ref = named[0] if named else None
+                kind = "restore" if ref in (None, "HEAD", "@") else "tree"
+                out += [(kind, p, None) for p in tail]
+            elif len(rest) == 1 or (rest and rest[0] in ("HEAD", "@")):
+                out += [("restore", p, None) for p in rest if p not in ("HEAD", "@")]
+            elif len(rest) >= 2:
+                out.append(("co", rest[0], rest[1:]))
         elif sub == "restore":
+            source = None
+            for k, w in enumerate(raw):
+                if w in ("-s", "--source") and k + 1 < len(raw):
+                    source = raw[k + 1]
+                elif w.startswith("--source="):
+                    source = w.split("=", 1)[1]
             index_only = ("--staged" in n.atoms or "-S" in n.atoms) and not ("--worktree" in n.atoms or "-W" in n.atoms)
-            if not index_only:
-                if tail is not None:
-                    out += [("w", p, None) for p in tail]
-                else:
-                    skip = set()
-                    for k, w in enumerate(raw[:-1]):
-                        if w in ("-s", "--source"):
-                            skip.add(_plain(raw[k + 1]))
-                    out += [("w", p, None) for p in rest if p not in skip]
+            named = tail if tail is not None else [p for p in rest if source is None or p != _plain(source)]
+            kind = "restore" if (index_only or source in (None, "HEAD", "@")) else "tree"
+            out += [(kind, p, None) for p in named]
         elif sub == "mv":
             if len(rest) >= 2:
                 out += [("rm", p, None) for p in rest[:-1]]
@@ -690,13 +698,16 @@ def writes(simple):
 
 
 def is_read(simple):
-    """True when the command certainly changes nothing: a known read with no write route."""
-    if simple.redirects:
+    """True when the command certainly changes nothing: a known read with no write route.
+
+    A redirect to a device (`2>/dev/null`) writes no file, so `ls x 2>/dev/null` is still a read.
+    """
+    if any(not str(target).startswith("/dev/") for _, target in simple.redirects):
         return False
     n = norm(simple.words)
     if n is None:
         return True
-    if writes(simple):
+    if any(not str(path).startswith("/dev/") for _, path, _ in writes(simple)):
         return False
     if n.prog == "git":
         return bool(n.pos) and n.pos[0] in GIT_READS

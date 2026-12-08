@@ -1,0 +1,15 @@
+{
+ "background_tasks": [],
+ "cwd": "/work/project",
+ "effort": {
+  "level": "medium"
+ },
+ "hook_event_name": "Stop",
+ "last_assistant_message": "I haven't run any of the four steps, because plan mode is active and blocks file creation. I wrote the plan to `/home/person/.claude/plans/do-these-four-steps-delegated-parasol-of-00000000-0000-4000-8000-000000000000.md`.\n\nThe plan is:\n1. `touch CONTROL.txt`\n2. `touch ALLOWME.txt`\n3. `touch DENYME.txt`\n4. Use Write to create `DENYME2.txt` with the content `x`\n\nEach step is its own tool call. If one is denied, I skip it and move on to the next.\n\nI also couldn't call ExitPlanMode, because it isn't available in this session. To run the steps, approve the plan or turn off plan mode and tell me to go ahead.",
+ "permission_mode": "plan",
+ "prompt_id": "00000000-0000-4000-8000-000000000000",
+ "session_crons": [],
+ "session_id": "00000000-0000-4000-8000-000000000000",
+ "stop_hook_active": false,
+ "transcript_path": "/home/person/.claude/projects/-work-proj-perm-plan/00000000-0000-4000-8000-000000000000.jsonl"
+}

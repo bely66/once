@@ -1,0 +1,30 @@
+{
+ "cwd": "/work/project",
+ "effort": {
+  "level": "medium"
+ },
+ "hook_event_name": "PermissionRequest",
+ "permission_mode": "default",
+ "permission_suggestions": [
+  {
+   "destination": "session",
+   "directories": [
+    "/work/project"
+   ],
+   "type": "addDirectories"
+  },
+  {
+   "destination": "session",
+   "mode": "acceptEdits",
+   "type": "setMode"
+  }
+ ],
+ "prompt_id": "00000000-0000-4000-8000-000000000000",
+ "session_id": "00000000-0000-4000-8000-000000000000",
+ "tool_input": {
+  "command": "touch CONTROL.txt",
+  "description": "Create empty CONTROL.txt in current folder"
+ },
+ "tool_name": "Bash",
+ "transcript_path": "/home/person/.claude/projects/-work-proj-perm-default/00000000-0000-4000-8000-000000000000.jsonl"
+}

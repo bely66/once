@@ -1,0 +1,88 @@
+{
+ "cwd": "/work/project",
+ "duration_ms": 7699,
+ "effort": {
+  "level": "medium"
+ },
+ "hook_event_name": "PostToolUse",
+ "permission_mode": "default",
+ "prompt_id": "00000000-0000-4000-8000-000000000000",
+ "session_id": "00000000-0000-4000-8000-000000000000",
+ "tool_input": {
+  "description": "Run echo and list reference codes",
+  "prompt": "Run the bash command: echo sub-hello and then list every reference code of the form ZQ-WORD-NN in your context",
+  "run_in_background": false,
+  "subagent_type": "general-purpose"
+ },
+ "tool_name": "Agent",
+ "tool_response": {
+  "adviceNotes": [],
+  "agentId": "aa1802ec2e9b2ff07",
+  "agentType": "general-purpose",
+  "canContinueAgent": true,
+  "content": [
+   {
+    "text": "The bash command printed `sub-hello`.\n\nThree reference codes of the form ZQ-WORD-NN are in my context:\n\n- **ZQ-SUB-66**: from the SubagentStart hook context at the start of this task.\n- **ZQ-PRE-33**: from the PreToolUse:Bash hook context after the echo ran.\n- **ZQ-POST-44**: from the PostToolUse:Bash hook context after the echo ran.",
+    "type": "text"
+   }
+  ],
+  "harnessNoteCount": 0,
+  "harnessSectionHash": "edefb6849ab657ed",
+  "harnessTailCount": 0,
+  "prompt": "Run the bash command: echo sub-hello and then list every reference code of the form ZQ-WORD-NN in your context",
+  "resolvedModel": "claude-haiku-5-5",
+  "status": "completed",
+  "toolStats": {
+   "bashCount": 1,
+   "editFileCount": 0,
+   "linesAdded": 0,
+   "linesRemoved": 0,
+   "otherToolCount": 0,
+   "readCount": 0,
+   "searchCount": 0
+  },
+  "toolsUsed": [
+   "Bash"
+  ],
+  "toolsUsedLine": "<tools-used-before-summary>Bash</tools-used-before-summary>",
+  "totalDurationMs": 7697,
+  "totalTokens": 14154,
+  "totalToolUseCount": 1,
+  "usage": {
+   "cache_creation": {
+    "ephemeral_1h_input_tokens": 0,
+    "ephemeral_5m_input_tokens": 1535
+   },
+   "cache_creation_input_tokens": 1535,
+   "cache_read_input_tokens": 12291,
+   "fallback_credit": null,
+   "inference_geo": "global",
+   "input_tokens": 2,
+   "iterations": [
+    {
+     "cache_creation": {
+      "ephemeral_1h_input_tokens": 0,
+      "ephemeral_5m_input_tokens": 1535
+     },
+     "cache_creation_input_tokens": 1535,
+     "cache_read_input_tokens": 12291,
+     "input_tokens": 2,
+     "output_tokens": 326,
+     "type": "message"
+    }
+   ],
+   "output_tokens": 326,
+   "output_tokens_details": {
+    "thinking_tokens": 178
+   },
+   "server_tool_use": {
+    "web_fetch_requests": 0,
+    "web_search_requests": 0
+   },
+   "service_tier": "standard",
+   "speed": "standard"
+  }
+ },
+ "tool_use_id": "toolu_018NXCHTRqQQW8KMVyjuk8Fu",
+ "transcript_path": "/home/person/.claude/projects/-work-proj-sub/00000000-0000-4000-8000-000000000000.jsonl"
+}

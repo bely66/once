@@ -33,7 +33,7 @@ class LessonCase(ProjectCase):
                     {"type": "tool_use", "name": "Bash", "input": {"command": command}}]}}) + "\n")
         return path
 
-    def fail(self, command, output=ERR, code=1, **extra):
+    def failed(self, command, output=ERR, code=1, **extra):
         self.ran.append(command)
         return hooks.dispatch("PostToolUseFailure", self.data(
             "Bash", {"command": command}, error="Exit code %d\n%s" % (code, output), **extra))
@@ -47,12 +47,15 @@ class LessonCase(ProjectCase):
         return hooks.dispatch("PostToolUse", self.data(tool, {"file_path": os.path.join(self.root, rel)}, tool_response={}))
 
     def ask(self, **extra):
-        return lessons.stop_request(hooks.Ctx("Stop", self.data("", {}, **extra)))
+        ctx = hooks.Ctx("Stop", self.data("", {}, **extra))
+        text = lessons.stop_request(ctx)
+        ctx.st.save()      # the dispatcher saves the session state after the handlers ran
+        return text
 
 
 class Due(LessonCase):
     def test_fail_then_a_set_up_step_then_it_works(self):
-        self.fail("pnpm test")
+        self.failed("pnpm test")
         self.ok("pnpm db:up", "db started")
         self.ok("pnpm test", "12 passed")
         text = self.ask()
@@ -61,11 +64,11 @@ class Due(LessonCase):
         line = [l.strip() for l in text.splitlines() if l.strip().startswith("once add")][0]
         self.assertIn("once add --kind lesson 'Before pnpm test, run in this order: pnpm db:up'", line)
         self.assertIn('--why "<the real error, one line>"', line)
-        self.assertIn("--source 'failed command #", line)
+        self.assertIn("--source 'failed command, key ", line)
         self.assertIsNone(self.ask())            # once per failed command
 
     def test_the_ask_line_runs_and_stops_a_second_ask(self):
-        self.fail("pnpm test")
+        self.failed("pnpm test")
         self.ok("pnpm db:up")
         self.ok("pnpm test")
         text = self.ask()
@@ -76,16 +79,16 @@ class Due(LessonCase):
         self.assertEqual(entry["kind"], "lesson")
         self.assertIn("pnpm db:up", entry["what"])
         # a later session hits the same failure and the same fix: the lesson is already kept
-        for call in (lambda: self.fail("pnpm test", session_id="s2"), lambda: self.ok("pnpm db:up", session_id="s2"),
+        for call in (lambda: self.failed("pnpm test", session_id="s2"), lambda: self.ok("pnpm db:up", session_id="s2"),
                      lambda: self.ok("pnpm test", session_id="s2")):
             call()
         self.assertIsNone(self.ask(session_id="s2"))
 
     def test_two_set_up_steps_are_given_in_order(self):
-        self.fail("pnpm test")
+        self.failed("pnpm test")
         self.ok("cat package.json", "{}")
         self.ok("docker compose up -d db")
-        self.fail("pnpm test")
+        self.failed("pnpm test")
         self.ok("pnpm db:migrate")
         self.ok("pnpm test")
         text = self.ask()
@@ -93,8 +96,27 @@ class Due(LessonCase):
         self.assertIn("run in this order: docker compose up -d db, then pnpm db:migrate", text)
         self.assertNotIn("package.json", text)
 
+    def test_a_read_is_never_a_fix_step(self):
+        self.failed("pnpm test")
+        self.ok("ls -a .dev")
+        self.ok("ls -a .dev 2>/dev/null")
+        self.ok("cat package.json 2>&1 | head -5")
+        self.ok("git status 2> /dev/null; ls >/dev/null 2>&1")
+        self.ok("pnpm db:up")
+        self.ok("pnpm test")
+        text = self.ask()
+        self.assertIn("'Before pnpm test, run in this order: pnpm db:up'", text)
+        self.assertNotIn("ls -a", text)
+        self.assertNotIn("git status", text)
+
+    def test_only_reads_in_between_is_a_flaky_run(self):
+        self.failed("pnpm test")
+        self.ok("ls -a .dev 2>/dev/null")
+        self.ok("pnpm test")
+        self.assertIsNone(self.ask())
+
     def test_without_a_transcript_the_ask_is_generic(self):
-        self.fail("pnpm test")
+        self.failed("pnpm test")
         self.ok("pnpm db:up")
         self.ok("pnpm test")
         text = self.ask(transcript_path="/nonexistent/t.jsonl")
@@ -127,17 +149,17 @@ class Due(LessonCase):
         self.assertIn("`pnpm db:up`", text)
 
     def test_a_fix_inside_one_line(self):
-        self.fail("pnpm test")
+        self.failed("pnpm test")
         self.ok("pnpm db:up && pnpm test", "ok")
         self.assertIn("pnpm db:up", self.ask())
 
 
 class NotDue(LessonCase):
     def test_flaky(self):
-        self.fail("pnpm test")
+        self.failed("pnpm test")
         self.ok("pnpm test")
         self.assertIsNone(self.ask())
-        self.fail("pnpm test")
+        self.failed("pnpm test")
         self.ok("cat package.json")
         self.ok("git status")
         self.ok("pnpm test")
@@ -145,18 +167,18 @@ class NotDue(LessonCase):
 
     def test_an_edit_in_between_is_a_code_change(self):
         for tool in ("Edit", "Write", "MultiEdit"):
-            self.fail("pnpm test")
+            self.failed("pnpm test")
             self.ok("pnpm db:up")
             self.edit("src/app.ts", tool=tool)
             self.ok("pnpm test")
             self.assertIsNone(self.ask(), tool)
-        self.fail("pnpm lint")
+        self.failed("pnpm lint")
         self.ok("sed -i s/a/b/ src/app.ts")        # a shell edit of a tracked file is a code change too
         self.ok("pnpm lint")
         self.assertIsNone(self.ask())
 
     def test_a_typo(self):
-        self.fail("pnmp test", "zsh: command not found: pnmp", code=127)
+        self.failed("pnmp test", "zsh: command not found: pnmp", code=127)
         self.ok("pnpm install")
         self.ok("pnpm test")
         self.assertIsNone(self.ask())
@@ -164,11 +186,11 @@ class NotDue(LessonCase):
     def test_a_machine_fault(self):
         for output in ("curl: (6) Could not resolve host: registry.example.test", "ENOSPC: no space left on device, write",
                        "npm ERR! code ETIMEDOUT", ""):
-            self.fail("pnpm install", output)
+            self.failed("pnpm install", output)
             self.ok("pnpm store prune")
             self.ok("pnpm install")
             self.assertIsNone(self.ask(), output)
-        self.fail("pnpm build", "Killed", code=137)
+        self.failed("pnpm build", "Killed", code=137)
         self.ok("pnpm clean")
         self.ok("pnpm build")
         self.assertIsNone(self.ask())
@@ -192,7 +214,7 @@ class NotDue(LessonCase):
         self.assertIsNone(self.ask())
 
     def test_a_subagent_is_not_asked(self):
-        self.fail("pnpm test")
+        self.failed("pnpm test")
         self.ok("pnpm db:up")
         self.ok("pnpm test")
         self.assertIsNone(self.ask(agent_id="a1"))
@@ -202,7 +224,7 @@ class NotDue(LessonCase):
 class Safety(LessonCase):
     def test_a_secret_in_the_output_or_the_command_reaches_nothing(self):
         secret = fake("sk-ant-", "abcdefghijklmnopqrstuvwxyz0123")
-        self.fail("pnpm test", "Error: bad key %s\npassword=%s" % (secret, fake("Hunter", "2!xyz99")))
+        self.failed("pnpm test", "Error: bad key %s\npassword=%s" % (secret, fake("Hunter", "2!xyz99")))
         self.ok("export API_KEY=%s && pnpm db:up --token %s" % (secret, secret))
         self.ok("pnpm test")
         text = self.ask()

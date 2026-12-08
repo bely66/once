@@ -1,0 +1,15 @@
+{
+ "background_tasks": [],
+ "cwd": "/work/project",
+ "effort": {
+  "level": "medium"
+ },
+ "hook_event_name": "Stop",
+ "last_assistant_message": "The subagent ran `echo sub-hello`, and it printed `sub-hello`.\n\nIt listed three reference codes of the form ZQ-WORD-NN in its context:\n- **ZQ-SUB-66**\n- **ZQ-PRE-33**\n- **ZQ-POST-44**\n\nThose codes don't match what I see in my own context. I can see ZQ-START-11 and ZQ-PROMPT-22 from the session hooks, and ZQ-PRE-33 and ZQ-POST-44 appear as hook-context lines attached to my Agent call. The subagent's list is its own output and I haven't checked it against its context.",
+ "permission_mode": "default",
+ "prompt_id": "00000000-0000-4000-8000-000000000000",
+ "session_crons": [],
+ "session_id": "00000000-0000-4000-8000-000000000000",
+ "stop_hook_active": false,
+ "transcript_path": "/home/person/.claude/projects/-work-proj-sub/00000000-0000-4000-8000-000000000000.jsonl"
+}

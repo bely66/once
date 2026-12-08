@@ -275,8 +275,13 @@ def find(root, ref, entries=None):
     if len(part) == 1:
         return part[0]
     if not part:
-        raise Refused("no entry with id %s. Run: once list" % ref)
-    raise Refused("%s matches %d entries: %s" % (ref, len(part), ", ".join(e["id"] for e in part[:5])))
+        raise Refused("no entry with id %s. Run: once list" % _shown(ref, root))
+    raise Refused("%s matches %d entries: %s" % (_shown(ref, root), len(part), ", ".join(e["id"] for e in part[:5])))
+
+
+def _shown(ref, root):
+    """What was typed as an id, fit to repeat in an answer: masked and short."""
+    return secretscan.redact(_one_line(ref), root)[0][:80]
 
 
 # --- write ---------------------------------------------------------------------------
@@ -285,8 +290,8 @@ def clean(entry, root):
     """Redact every text in the entry, in place. Returns the findings."""
     findings = []
     for name in _TEXT_FIELDS:
-        if name in ("id", "kind", "state", "role", "when"):
-            continue
+        if name == "id":
+            continue  # built by add() from text that is already clean
         entry[name], found = secretscan.redact(_one_line(entry.get(name)), root)
         findings += found
     for name in _LIST_FIELDS:
@@ -427,5 +432,5 @@ def parse_until(text):
             return (kind, value)
     raise Refused(
         "--until needs one of: branch:<name> (ends when merged), tag:<name>, date:<YYYY-MM-DD>, "
-        "gone:<path>, said:<what the person is waiting for>"
+        "gone:<path>, said:<what the person is waiting for>. branch: and tag: work before the branch or tag exists"
     )

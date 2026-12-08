@@ -1,0 +1,17 @@
+{
+ "cwd": "/work/project",
+ "effort": {
+  "level": "medium"
+ },
+ "hook_event_name": "PreToolUse",
+ "permission_mode": "acceptEdits",
+ "prompt_id": "00000000-0000-4000-8000-000000000000",
+ "session_id": "00000000-0000-4000-8000-000000000000",
+ "tool_input": {
+  "command": "touch ALLOWME.txt",
+  "description": "Create ALLOWME.txt in current folder"
+ },
+ "tool_name": "Bash",
+ "tool_use_id": "toolu_01RXKk1isHiL1uSiMM7zpvJi",
+ "transcript_path": "/home/person/.claude/projects/-work-proj-perm-acceptEdits/00000000-0000-4000-8000-000000000000.jsonl"
+}

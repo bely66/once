@@ -1,0 +1,27 @@
+{
+ "agent_id": "aa1802ec2e9b2ff07",
+ "agent_type": "general-purpose",
+ "cwd": "/work/project",
+ "duration_ms": 2881,
+ "effort": {
+  "level": "medium"
+ },
+ "hook_event_name": "PostToolUse",
+ "permission_mode": "default",
+ "prompt_id": "00000000-0000-4000-8000-000000000000",
+ "session_id": "00000000-0000-4000-8000-000000000000",
+ "tool_input": {
+  "command": "echo sub-hello",
+  "description": "Print sub-hello"
+ },
+ "tool_name": "Bash",
+ "tool_response": {
+  "interrupted": false,
+  "isImage": false,
+  "noOutputExpected": false,
+  "stderr": "",
+  "stdout": "sub-hello"
+ },
+ "tool_use_id": "toolu_01TAqjf32YVEj752cqatvu55",
+ "transcript_path": "/home/person/.claude/projects/-work-proj-sub/00000000-0000-4000-8000-000000000000.jsonl"
+}

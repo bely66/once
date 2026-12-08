@@ -1,0 +1,25 @@
+{
+ "cwd": "/work/project",
+ "duration_ms": 39,
+ "effort": {
+  "level": "medium"
+ },
+ "hook_event_name": "PostToolUse",
+ "permission_mode": "default",
+ "prompt_id": "00000000-0000-4000-8000-000000000000",
+ "session_id": "00000000-0000-4000-8000-000000000000",
+ "tool_input": {
+  "command": "ls /nonexistent-dir-xyz 2>&1 | tail -1",
+  "description": "List nonexistent directory with stderr piped to tail"
+ },
+ "tool_name": "Bash",
+ "tool_response": {
+  "interrupted": false,
+  "isImage": false,
+  "noOutputExpected": false,
+  "stderr": "",
+  "stdout": "ls: /nonexistent-dir-xyz: No such file or directory"
+ },
+ "tool_use_id": "toolu_011us1RvPrD6La96DtW6JxVW",
+ "transcript_path": "/home/person/.claude/projects/-work-proj-ctx/00000000-0000-4000-8000-000000000000.jsonl"
+}

@@ -62,6 +62,12 @@ _IS = re.compile(
     r"\b(%s|%s)(\s+(?:is|was|are|were)\s+[\"'`]?)([^\s\"'`,;]{6,})" % (_LONG_CUE, _SHORT_CUE), re.IGNORECASE
 )
 
+# "the password Plum-55k-x is rotated", "token abc123def": a cue word, then directly a value.
+# With no "is" or ":" between, only an unusual token counts: letters and digits mixed.
+_NEXT = re.compile(
+    r"(?<![A-Za-z0-9_$-])(%s|%s)(\s+[\"'`]?)([^\s\"'`,;]{6,})" % (_LONG_CUE, _SHORT_CUE), re.IGNORECASE
+)
+
 # --password value, --token=value, --api-key value: any length
 _FLAG = re.compile(
     r"(--[A-Za-z-]*(?:%s|pass|pw)[A-Za-z-]*)([ =]+[\"'`]?)([^\s\"'`]+)" % _LONG_CUE.replace("[_-]?", "-?"),
@@ -307,6 +313,15 @@ def _redact(text, root):
 
     text = _ASSIGN.sub(cue, text)
     text = _IS.sub(cue, text)
+
+    def cue_next(m):
+        value, rest = tail(m.group(3))
+        if len(value) < 6 or is_reference(value) or not _mixed(value) or _plain_token(value):
+            return m.group(0)  # "the token format", "password policy", "key v2.4.0", "token src/auth2.ts"
+        note("secret", m.group(1))
+        return m.group(1) + m.group(2) + MARK % m.group(1) + rest
+
+    text = _NEXT.sub(cue_next, text)
     text = re.sub(r"\x00(\d+)\x00", lambda m: marks[int(m.group(1))], text)
 
     def email(m):
@@ -338,6 +353,26 @@ _SPLIT = re.compile(r"[\s\"'`=,;()\[\]{}<>]+")
 _PLAIN_PUNCT = set("_-./:\\")
 _VERSIONISH = re.compile(r"v?\d[\d.\-_:TZ+]*[a-z]{0,4}\d*", re.IGNORECASE)
 _HEX = re.compile(r"[0-9a-f]{7,40}")
+_PLACEHOLDER = re.compile(r"<[^<>\s]+>|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?")
+
+# Wording about getting in somewhere: log in, login, logged in, sign in, signing in,
+# authenticate, connect. In such a text a made-up token is most likely what gets you in.
+_LOGIN = re.compile(
+    r"\b(?:log(?:s|ged|ging)?[\s-]?(?:in|on)(?:to)?|sign(?:s|ed|ing)?[\s-]?(?:in|on)(?:to)?"
+    r"|authenticat\w*|connect\w*)\b",
+    re.IGNORECASE,
+)
+MIN_LOGIN_VALUE = 6  # characters
+
+
+def _mixed(token):
+    """Letters and digits in one token."""
+    return any(c.isdigit() for c in token) and any(c.isalpha() for c in token)
+
+
+def _plain_token(token):
+    """A path, a version or a date: never a value to hide."""
+    return "/" in token or "\\" in token or token.startswith("~") or bool(_VERSIONISH.fullmatch(token))
 
 
 def _entropy(token):
@@ -390,15 +425,15 @@ def suspects(text, root):
     try:
         clean = redact(text, root)[0]
         clean = re.sub(r"\[secret:[^\]]*\]|\[email\]", " ", clean or "")
+        clean = _PLACEHOLDER.sub(" ", clean)
+        login = bool(_LOGIN.search(clean))
         for token in _SPLIT.split(clean):
             token = token.strip(".,:!?")
-            if not token or token.startswith("-"):
+            if not token or token.startswith("-") or token.startswith("$"):
                 continue
-            if "/" in token or "\\" in token or token.startswith("~"):
+            if _plain_token(token):
                 continue
-            if _VERSIONISH.fullmatch(token):
-                continue
-            if not _looks_like_value(token):
+            if not (_looks_like_value(token) or (login and len(token) >= MIN_LOGIN_VALUE and _mixed(token))):
                 continue
             if _HEX.fullmatch(token) and facts.git(root, "cat-file", "-e", token) is not None:
                 continue

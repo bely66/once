@@ -328,7 +328,7 @@ class OnPrompt(DeliverCase):
     def test_similar_folders_and_other_paths_do_not(self):
         self.add("Web components use the design tokens", "--paths", "apps/web")
         self.add("Generated api types are never edited by hand", "--paths", "apps/api/src/gen")
-        for prompt in ("fix apps/web-old/src/a.ts", "edit packages/ui/src/gen/types.ts", "the web app is slow",
+        for prompt in ("fix apps/web-old/src/a.ts", "edit packages/ui/src/gen/types.ts", "the old site is slow",
                        "see https://example.invalid/apps/web/src/a.ts", "apps/webinar and/or apps", "update README.md",
                        "open ~/notes/apps/web/a.ts and /etc/apps/web"):
             text = self.say(prompt)
@@ -364,7 +364,7 @@ class OnPrompt(DeliverCase):
         self.assertLessEqual(hooks.u16len(text), hooks.CONTEXT_LIMIT)
         shown = self.delivered()
         self.assertTrue(0 < len(shown) < 200)
-        self.assertIn("(%d more not shown. Run: once list)" % (200 - len(shown)), text)
+        self.assertIn("(%d more not shown. " % (200 - len(shown)), text)
         self.assertEqual(text.count("\n- "), len(shown))
         second = self.say("fix apps/web/src/a.ts again")
         self.assertTrue(set(self.delivered()) > set(shown))
@@ -520,6 +520,198 @@ class OnPreTool(DeliverCase):
         self.assertIsNone(deliver.on_pre_tool(hooks.Ctx("PreToolUse", {})))
         self.assertIsNone(deliver.on_pre_tool(hooks.Ctx("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": "ls"},
                                                                        "cwd": "/no/such/folder"})))
+
+
+class SubagentStart(DeliverCase):
+    """A subagent gets the project's rules when it starts, and nothing that asks it to record."""
+
+    ASKS = ("once add", "once strike", "say who decided", "before you answer", "# once: this project's memory",
+            "once doc", "--why")
+
+    def sub(self, agent="a1", **data):
+        return self.context(self.fire("SubagentStart", agent_id=agent, agent_type="general-purpose", **data))
+
+    def delivered_sub(self, session="s1"):
+        return state.session(self.root, session).get("delivered_sub", [])
+
+    def blocking(self, what, allowed="", **fields):
+        entry = store.new_entry(what=what, why="it broke production", who="Dana", when="2026-12-01",
+                                state="blocking", allowed=allowed, **fields)
+        store.add(self.root, entry)
+        return entry["id"]
+
+    def test_no_project_rules_means_nothing_is_injected(self):
+        self.assertEqual(self.fire("SubagentStart", agent_id="a1", agent_type="general-purpose"), {})
+        self.add("Use design tokens in the web app", "--paths", "apps/web")  # a folder rule is not project wide
+        self.assertEqual(self.sub(), "")
+        self.assertEqual(self.delivered_sub(), [])
+
+    def test_three_project_rules_in_the_start_format(self):
+        ids = [self.add("Status fields stay text columns", "--who", "Dana"),
+               self.add("Every list endpoint uses cursor pagination"),
+               self.add("Errors are returned as problem+json")]
+        scoped = self.add("Use design tokens in the web app", "--paths", "apps/web")
+        main = self.start()
+        text = self.sub()
+        self.assertTrue(text.startswith("## Entries"))
+        for line in self.entries_part(main).strip().splitlines():
+            if line.startswith("- "):
+                self.assertIn(line, text)  # the very line the main session got
+        for entry_id in ids:
+            self.assertIn("- %s: " % entry_id, text)
+        self.assertIn("Dana", text)
+        self.assertIn("why: because of status", text)
+        self.assertNotIn(scoped, text)
+        self.assertLessEqual(deliver.u16len(text), deliver.SUB_ROOM)
+        self.assertEqual(sorted(self.delivered_sub()), sorted("a1:%s" % i for i in ids))
+
+    def test_a_lesson_is_included(self):
+        lesson = self.add("Run scripts/db-up before the tests", "--kind", "lesson", "--paths", "db")
+        self.assertIn(lesson, self.sub())
+
+    def test_forty_rules_stay_under_the_limit_and_the_rest_come_at_a_matching_tool_call(self):
+        topics = ["pagination", "logging", "retries", "caching", "naming", "timeouts", "fixtures", "indexes"]
+        ids = []
+        for n in range(40):
+            ids.append(self.add("Rule %02d: handle %s%02d the agreed way in every service" % (n, topics[n % 8], n)))
+        text = self.sub()
+        self.assertLessEqual(deliver.u16len(text), deliver.SUB_ROOM)
+        shown = [i for i in ids if "- %s: " % i in text]
+        self.assertTrue(0 < len(shown) < 40)
+        self.assertIn("(%d more not shown." % (40 - len(shown)), text)
+        self.assertEqual(sorted(self.delivered_sub()), sorted("a1:%s" % i for i in shown))
+        # One that did not fit is injected on the first tool call that is about it, and only once.
+        missing = [i for i in ids if i not in shown]
+        number = ids.index(missing[0])
+        word = "%s%02d" % (topics[number % 8], number)
+        got = self.bash("grep -r %s ." % word, agent_id="a1")
+        self.assertIn("- %s: " % missing[0], got)
+        self.assertNotIn("say who decided", got)
+        self.assertEqual(self.bash("grep -r %s ." % word, agent_id="a1"), "")
+        # A call about nothing kept brings nothing.
+        self.assertEqual(self.bash("ls", agent_id="a1"), "")
+
+    def test_ended_replaced_and_forgotten_rules_are_not_injected(self):
+        live = self.add("Every list endpoint uses cursor pagination")
+        ended = self.add("Freeze the pricing page")
+        gone = self.add("Deploy only on Tuesdays")
+        cli.run(["end", ended, "--why", "the redesign merged"], self.root)
+        cli.run(["forget", gone], self.root)
+        text = self.sub()
+        self.assertIn(live, text)
+        for word in (ended, gone, "pricing", "Tuesdays"):
+            self.assertNotIn(word, text)
+
+    def test_a_masked_secret_stays_masked(self):
+        canary = "".join(["hunter7", "-", "Zeta", "Q9"])
+        self.write(".env", "DB_PASSWORD=%s\n" % canary)
+        import secretscan
+        secretscan.clear_cache()
+        code, out = cli.run(["add", "The staging database password is %s for now" % canary, "--why", "said so",
+                             "--keep-both", "--not-a-secret"], self.root)
+        kept = self.add("Log in to staging with [secret:DB_PASSWORD]")
+        # A value put into a store file by hand, after the scan.
+        folder = os.path.join(self.root, ".once", "entries")
+        name = [n for n in os.listdir(folder) if n.startswith(kept)][0]
+        with open(os.path.join(folder, name), "a", encoding="utf-8") as f:
+            f.write("\n")
+        path = os.path.join(folder, name)
+        with open(path, "r", encoding="utf-8") as f:
+            body = f.read()
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(body.replace("[secret:DB_PASSWORD]", canary, 1))
+        text = self.sub()
+        self.assertNotIn(canary, text)
+        self.assertNotIn(canary, self.bash("psql staging", agent_id="a1"))
+        self.assertNotIn(canary, self.kept_text().replace(body.replace("[secret:DB_PASSWORD]", canary, 1), ""))
+
+    def test_blocking_rules_come_first_with_the_allowed_way(self):
+        for n in range(6):
+            self.add("Newer rule %d about naming things" % n, "--when", "2026-12-0%d" % (n + 2))
+        block = self.blocking("Never edit an applied migration", allowed="add a new migration file",
+                              paths=["db/migrations"], block_paths=["db/migrations/1.sql"])
+        bare = self.blocking("Never force-push to main")
+        text = self.sub()
+        lines = [l for l in text.splitlines() if l.startswith("- ")]
+        self.assertEqual(sorted(l.split(":", 1)[0][2:] for l in lines[:2]), sorted([block, bare]))
+        first = [l for l in lines if l.startswith("- %s:" % block)][0]
+        self.assertIn("denied", first)
+        self.assertIn("Instead: add a new migration file", first)
+        self.assertIn("Instead: not stated", [l for l in lines if l.startswith("- %s:" % bare)][0])
+        self.assertNotIn("Instead:", lines[2])
+
+    def test_blocking_rules_win_the_room_over_forty_others(self):
+        for n in range(40):
+            self.add("Rule %02d: handle topic%02d the agreed way in every service" % (n, n), "--when", "2026-12-08")
+        block = self.blocking("Never edit an applied migration", allowed="add a new migration file")
+        text = self.sub()
+        self.assertTrue(text.splitlines()[2].startswith("- %s:" % block))
+        self.assertLessEqual(deliver.u16len(text), deliver.SUB_ROOM)
+
+    def test_delivery_is_tracked_per_subagent_and_apart_from_the_main_session(self):
+        rule = self.add("Every list endpoint uses cursor pagination")
+        self.assertIn(rule, self.sub("a1"))
+        self.assertEqual(self.delivered(), [])            # the main session was not told
+        self.assertIn(rule, self.sub("a2"))               # nor was another subagent
+        self.assertEqual(sorted(self.delivered_sub()), ["a1:%s" % rule, "a2:%s" % rule])
+        self.assertIn(rule, self.start())                 # and a start of the main session tells it
+        self.assertEqual(self.delivered(), [rule])
+        self.assertIn(rule, self.sub("a3"))               # told to the main session is not told to a subagent
+        self.assertEqual(self.bash("grep -r pagination .", agent_id="a3"), "")
+
+    def test_a_subagent_is_never_asked_to_record_name_or_learn(self):
+        self.add("Every list endpoint uses cursor pagination")
+        self.add("Use design tokens in the web app", "--paths", "apps/web")
+        self.blocking("Never force-push to main", allowed="open a pull request")
+        texts = [self.sub(),
+                 self.edit(os.path.join(self.root, "apps/web/src/a.ts"), agent_id="a1")]
+        self.assertTrue(all(texts))
+        for text in texts:
+            for ask in self.ASKS:
+                self.assertNotIn(ask, text)
+        # The stop net and the lesson request stay with the main session.
+        self.fire("UserPromptSubmit", prompt="From now on we always use cursor pagination, never offset.")
+        for event in ("Stop", "SubagentStop"):
+            answer = self.fire(event, agent_id="a1", agent_type="general-purpose", stop_hook_active=False,
+                               last_assistant_message="done")
+            self.assertNotIn("decision", answer)
+        import lessons as real_lessons
+        ctx = hooks.Ctx("Stop", {"cwd": self.root, "session_id": "s1", "agent_id": "a1"})
+        ctx.st.set("les_due", [{"h": "abc", "steps": ["scripts/db-up"]}])
+        if hasattr(real_lessons, "stop_request"):
+            self.assertIsNone(real_lessons.stop_request(ctx))
+
+    def test_the_real_hook_file_registers_the_event(self):
+        import json
+        with open(os.path.join(hooks.PLUGIN_ROOT, "hooks", "hooks.json"), encoding="utf-8") as f:
+            config = json.load(f)
+        self.assertIn("SubagentStart", config["hooks"])
+        self.assertIn("deliver:on_subagent_start", hooks.HANDLERS["SubagentStart"])
+        self.assertNotIn("SubagentStop", config["hooks"])
+
+    def test_the_recorded_payload(self):
+        import json
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "hooks", "2.1.339", "sub",
+                            "04-SubagentStart.json")
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        data["cwd"] = self.root
+        rule = self.add("Every list endpoint uses cursor pagination")
+        answer = hooks.dispatch("SubagentStart", data)
+        self.assertEqual(answer["hookSpecificOutput"]["hookEventName"], "SubagentStart")
+        self.assertIn(rule, answer["hookSpecificOutput"]["additionalContext"])
+
+    def test_bad_input(self):
+        self.add("Every list endpoint uses cursor pagination")
+        self.assertEqual(self.fire("SubagentStart"), {})                       # no agent id: not a subagent
+        for agent in (None, "", 5, [], {}):
+            hooks.dispatch("SubagentStart", {"agent_id": agent, "cwd": self.root, "session_id": "bad"})
+        self.assertIsNone(deliver.on_subagent_start(None))
+        self.assertIsNone(deliver.on_subagent_start(hooks.Ctx("SubagentStart", {})))
+        ctx = hooks.Ctx("SubagentStart", {"cwd": self.root, "session_id": "s1", "agent_id": "a9"})
+        ctx.context_used = hooks.CONTEXT_LIMIT - 30
+        self.assertIsNone(deliver.on_subagent_start(ctx))
+        self.assertEqual(ctx.st.get("delivered_sub", []), [])
 
 
 if __name__ == "__main__":

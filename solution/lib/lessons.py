@@ -45,7 +45,13 @@ import store
 FILE_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 LOG_LIMIT = 80
 TRANSCRIPT_TAIL = 3 * 1024 * 1024   # bytes read from the end of the transcript
-SOURCE = "failed command #%s"
+SOURCE = "failed command, key %s"
+_LETTERS = str.maketrans("0123456789abcdef", "ghijklmnopabcdef")
+
+
+def _mark(h):
+    """The command's hash in letters only, so the secret scan does not take it for a value."""
+    return str(h).translate(_LETTERS)
 
 _MASKS = {"echo", "printf", "true", ":", "exit"}
 
@@ -388,7 +394,7 @@ def _has_lesson(root, h):
         entries, _ = store.load_all(root)
     except Exception:
         return False
-    mark = "#" + h
+    mark = "key " + _mark(h)
     for entry in entries:
         if not store.is_active(entry) or entry.get("kind") != "lesson":
             continue
@@ -409,7 +415,7 @@ def stop_request(ctx):
             item = due.pop(0)
             ctx.st.set("les_due", due)
             h = item.get("h") if isinstance(item, dict) else None
-            if not h or not ctx.st.add("les_asked", h):
+            if not isinstance(h, str) or not h or not ctx.st.add("les_asked", h):
                 continue
             if _has_lesson(ctx.root, h):
                 continue
@@ -421,7 +427,7 @@ def stop_request(ctx):
 
 def _ask(ctx, h, steps):
     texts = _texts(ctx, [h] + steps)
-    source = SOURCE % h
+    source = SOURCE % _mark(h)
     failed = texts.get(h)
     known = [texts[s] for s in steps if s in texts]
     if failed and steps and len(known) == len(steps):

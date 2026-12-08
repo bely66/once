@@ -1,0 +1,18 @@
+{
+ "agent_id": "aa1802ec2e9b2ff07",
+ "agent_transcript_path": "/home/person/.claude/projects/-work-proj-sub/00000000-0000-4000-8000-000000000000/subagents/agent-aa1802ec2e9b2ff07.jsonl",
+ "agent_type": "general-purpose",
+ "background_tasks": [],
+ "cwd": "/work/project",
+ "effort": {
+  "level": "medium"
+ },
+ "hook_event_name": "SubagentStop",
+ "last_assistant_message": "The bash command printed `sub-hello`.\n\nThree reference codes of the form ZQ-WORD-NN are in my context:\n\n- **ZQ-SUB-66**: from the SubagentStart hook context at the start of this task.\n- **ZQ-PRE-33**: from the PreToolUse:Bash hook context after the echo ran.\n- **ZQ-POST-44**: from the PostToolUse:Bash hook context after the echo ran.",
+ "permission_mode": "default",
+ "prompt_id": "00000000-0000-4000-8000-000000000000",
+ "session_crons": [],
+ "session_id": "00000000-0000-4000-8000-000000000000",
+ "stop_hook_active": false,
+ "transcript_path": "/home/person/.claude/projects/-work-proj-sub/00000000-0000-4000-8000-000000000000.jsonl"
+}

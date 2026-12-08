@@ -1,0 +1,15 @@
+{
+ "background_tasks": [],
+ "cwd": "/work/project",
+ "effort": {
+  "level": "medium"
+ },
+ "hook_event_name": "Stop",
+ "last_assistant_message": "The sea holds the mirrored sky and the quiet memory of every shore it has touched.",
+ "permission_mode": "default",
+ "prompt_id": "00000000-0000-4000-8000-000000000000",
+ "session_crons": [],
+ "session_id": "00000000-0000-4000-8000-000000000000",
+ "stop_hook_active": false,
+ "transcript_path": "/home/person/.claude/projects/-work-proj-stop/00000000-0000-4000-8000-000000000000.jsonl"
+}

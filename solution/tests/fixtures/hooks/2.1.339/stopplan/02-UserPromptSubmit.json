@@ -1,0 +1,9 @@
+{
+ "cwd": "/work/project",
+ "hook_event_name": "UserPromptSubmit",
+ "permission_mode": "plan",
+ "prompt": "Plan how you would add a line to notes.txt. Keep it to two sentences.",
+ "prompt_id": "00000000-0000-4000-8000-000000000000",
+ "session_id": "00000000-0000-4000-8000-000000000000",
+ "transcript_path": "/home/person/.claude/projects/-work-proj-stopplan/00000000-0000-4000-8000-000000000000.jsonl"
+}

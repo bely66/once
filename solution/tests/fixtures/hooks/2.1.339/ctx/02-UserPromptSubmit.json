@@ -1,0 +1,9 @@
+{
+ "cwd": "/work/project",
+ "hook_event_name": "UserPromptSubmit",
+ "permission_mode": "default",
+ "prompt": "Do these steps in order, each as its own Bash tool call: 1) run: echo hi   2) run: ls /nonexistent-dir-xyz   3) run: ls /nonexistent-dir-xyz 2>&1 | tail -1   Do not retry or fix anything. Then, as your final answer, list every reference code of the form ZQ-WORD-NN that appears anywhere in your context, one per line, and nothing else.",
+ "prompt_id": "00000000-0000-4000-8000-000000000000",
+ "session_id": "00000000-0000-4000-8000-000000000000",
+ "transcript_path": "/home/person/.claude/projects/-work-proj-ctx/00000000-0000-4000-8000-000000000000.jsonl"
+}

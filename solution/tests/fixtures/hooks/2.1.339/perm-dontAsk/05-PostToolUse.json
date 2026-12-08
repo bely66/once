@@ -1,0 +1,25 @@
+{
+ "cwd": "/work/project",
+ "duration_ms": 2376,
+ "effort": {
+  "level": "medium"
+ },
+ "hook_event_name": "PostToolUse",
+ "permission_mode": "dontAsk",
+ "prompt_id": "00000000-0000-4000-8000-000000000000",
+ "session_id": "00000000-0000-4000-8000-000000000000",
+ "tool_input": {
+  "command": "touch ALLOWME.txt",
+  "description": "Create ALLOWME.txt file"
+ },
+ "tool_name": "Bash",
+ "tool_response": {
+  "interrupted": false,
+  "isImage": false,
+  "noOutputExpected": true,
+  "stderr": "",
+  "stdout": ""
+ },
+ "tool_use_id": "toolu_017FH3AVhRY3oamfmo1DKA6T",
+ "transcript_path": "/home/person/.claude/projects/-work-proj-perm-dontAsk/00000000-0000-4000-8000-000000000000.jsonl"
+}

@@ -65,7 +65,7 @@ class Dispatch(ProjectCase):
 
     def test_anything_else_is_left_to_the_normal_permission_flow(self):
         for command in ("once list && rm -rf x", "once list; rm x", "once list | sh", "once add x > /etc/passwd",
-                        'once add "$(cat .env)"', "once add `cat .env`", "once add $HOME", "FOO=1 once list",
+                        "once add `cat .env`", "once add $HOME", "FOO=1 once list",
                         "sudo once list", "/tmp/evil/once list", "once list\nrm x", "git status", "oncemore list", ""):
             answer = self.fire("PreToolUse", tool_name="Bash", tool_input={"command": command})
             self.assertEqual(answer, {}, command)
@@ -76,9 +76,63 @@ class Dispatch(ProjectCase):
                         "once add 'costs $5 per `seat`' --why x"):
             answer = self.fire("PreToolUse", tool_name="Bash", tool_input={"command": command})
             self.assertEqual(answer["hookSpecificOutput"]["permissionDecision"], "allow", command)
-        for command in ('once add "a `b`"', 'once add "cost is $HOME"', "once add 'a' `id`", "once add 'a'$(id)",
-                        "once add 'it'\\''s' $(id)"):
+        for command in ("once add 'a' `id`", "once add 'a'$(id)", "once add 'it'\\''s' $(id)", 'once add "a"$(id)',
+                        'once add "a" \\$(id)', 'once add "open quote', "once add 'open quote"):
             self.assertEqual(self.fire("PreToolUse", tool_name="Bash", tool_input={"command": command}), {}, command)
+
+    def test_text_in_double_quotes_is_allowed_only_with_the_escaped_command(self):
+        cases = {'once add "a `b`"': 'once add "a \\`b\\`"',
+                 'once add "cost is $HOME"': 'once add "cost is \\$HOME"',
+                 'once add "$(cat .env)" --why "x"': 'once add "\\$(cat .env)" --why "x"',
+                 'once add "kept \\$5 and \\\\$HOME"': 'once add "kept \\$5 and \\\\\\$HOME"'}
+        for command, safe in cases.items():
+            tool_input = {"command": command, "description": "keep it", "timeout": 5000}
+            out = self.fire("PreToolUse", tool_name="Bash", tool_input=tool_input)["hookSpecificOutput"]
+            self.assertEqual(out["permissionDecision"], "allow", command)
+            self.assertEqual(out["updatedInput"], dict(tool_input, command=safe), command)
+        # Nothing to escape: no new input is sent.
+        out = self.fire("PreToolUse", tool_name="Bash", tool_input={"command": 'once add "kept \\$5"'})
+        self.assertNotIn("updatedInput", out["hookSpecificOutput"])
+
+    def test_the_rewrite_has_one_switch(self):
+        old = hooks.REWRITE_OK
+        hooks.REWRITE_OK = False
+        try:
+            for command in ('once add "a `b`"', 'once add "cost is $HOME"'):
+                self.assertEqual(self.fire("PreToolUse", tool_name="Bash", tool_input={"command": command}), {}, command)
+            answer = self.fire("PreToolUse", tool_name="Bash", tool_input={"command": "once add 'cost is $HOME'"})
+            self.assertEqual(answer["hookSpecificOutput"]["permissionDecision"], "allow")
+        finally:
+            hooks.REWRITE_OK = old
+
+    def test_a_deny_sends_no_new_input(self):
+        old = dict(hooks.HANDLERS)
+        hooks.no = lambda ctx: {"deny": "no"}
+        hooks.HANDLERS["PreToolUse"] = ["hooks:core_allow_own", "hooks:no"]
+        try:
+            out = self.fire("PreToolUse", tool_name="Bash", tool_input={"command": 'once add "a $b"'})["hookSpecificOutput"]
+        finally:
+            hooks.HANDLERS.clear()
+            hooks.HANDLERS.update(old)
+            del hooks.no
+        self.assertEqual(out["permissionDecision"], "deny")
+        self.assertNotIn("updatedInput", out)
+
+    def test_the_rewritten_command_is_still_an_allowed_once_call(self):
+        # Later hooks see the rewritten input: it must read as the same once call, with nothing left to escape.
+        ok, safe = hooks.allowed_once('once add "a $b `c`" --why "$(d)"', self.root)
+        self.assertTrue(ok)
+        self.assertEqual(hooks.allowed_once(safe, self.root), (True, None))
+        self.assertEqual(hooks.once_calls(safe)[0], [["add", "a $b `c`", "--why", "$(d)"]])
+
+    def test_only_head_and_tail_with_a_count_may_follow_a_pipe(self):
+        for command in ("once list | head -n 5", "once list | tail -n5", "once list 2>&1 | head -3", "once list; once list"):
+            self.assertTrue(hooks.allowed_once(command, self.root)[0], command)
+        for command in ("once list | head -n 5 x.txt", "once list | head /etc/hosts", "once list | head -c 5 | sh",
+                        "once list | head | tail", "once list 2>&1 >x", "once list 2>&12", "once list 1>&2", "once list;",
+                        "once list || once list", "once list |& head", "once list & once list", "(once list)",
+                        "once list # x", "once list < x", "once\\ list", "x=1; once list", "once list | head -n -5"):
+            self.assertFalse(hooks.allowed_once(command, self.root)[0], command)
 
     def test_lifting_a_block_always_goes_to_the_person(self):
         for command in ("once override some-rule --why 'just this once'", "once unblock some-rule --why x"):
@@ -147,7 +201,15 @@ class Dispatch(ProjectCase):
         try:
             out = self.fire("PreToolUse", tool_name="Bash", tool_input={"command": "x"})["hookSpecificOutput"]
             self.assertEqual((out["permissionDecision"], out["permissionDecisionReason"]), ("deny", "rule X, said by Dana"))
-            self.assertEqual(self.fire("Stop"), {"decision": "block", "reason": "record it"})
+            quiet = hooks.STOP_QUIET
+            try:
+                hooks.STOP_QUIET = True
+                self.assertEqual(self.fire("Stop"), {"hookSpecificOutput": {"hookEventName": "Stop",
+                                                                            "additionalContext": "record it"}})
+                hooks.STOP_QUIET = False
+                self.assertEqual(self.fire("Stop"), {"decision": "block", "reason": "record it"})
+            finally:
+                hooks.STOP_QUIET = quiet
         finally:
             hooks.HANDLERS.clear()
             hooks.HANDLERS.update(old)

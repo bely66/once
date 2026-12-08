@@ -49,12 +49,16 @@ FILE_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 RECENT_ACTIONS = 40     # actions remembered per session
 ACTION_FEATURES = 40    # hashes kept per action
 
-OWN_MESSAGE = (
-    "once: files in .once/ are this project's memory and are changed only through the `once` command, never by "
-    "hand. A block can be lifted only by the person: `once override <id> --why \"<their words>\"` for one time, "
-    "or `once unblock <id> --why \"<their words>\"`. To change a rule: `once add \"<new text>\" --replaces <id>`. "
-    "To end one: `once end <id> --why \"...\"`."
-)
+def own_message(entry_id="<id>"):
+    return (
+        "once: files in .once/ are this project's memory and are changed only through the `once` command, never "
+        "by hand. Only the person lifts a block. To allow a blocked action one time, the person types: "
+        "approve override %s (then run: once override %s). To change a rule: once add \"<new text>\" --replaces "
+        "<id>. To end one: once end <id> --why \"...\"." % (entry_id, entry_id)
+    )
+
+
+OWN_MESSAGE = own_message()
 
 
 # --- the action about to run -------------------------------------------------------------------
@@ -66,6 +70,7 @@ class Action(object):
         self.tool = tool
         self.writes = []    # (kind, relative path, from a shell word)
         self.cmds = []      # (Norm, base folder or None, Simple)
+        self.restores = []  # relative paths git puts back as committed. Only the store itself is guarded from this
         self.once = False   # the call runs the plugin's own command
 
 
@@ -132,20 +137,35 @@ def _action(ctx):
                         act.writes.append(("w", _under(rel, os.path.basename(str(src).rstrip("/"))), True))
                 else:
                     act.writes.append(("w", rel, True))
-            elif kind == "w?":
-                if os.path.isfile(full):
+            elif kind == "co":
+                if os.path.lexists(full):
+                    continue   # the first word is a file: every word is put back as committed
+                for src in sources or []:
+                    src_rel = _rel(ctx, base, src)
+                    if src_rel:
+                        act.writes.append(("w", src_rel, True))
+            elif kind == "restore":
+                act.restores.append(rel)   # putting the committed version back is not a write to a protected file
+            elif kind == "w":
+                if not os.path.isdir(full):   # a redirect onto a folder writes nothing: `echo a -> some/folder`
                     act.writes.append(("w", rel, True))
+            elif kind == "tree":
+                act.writes.append(("w", rel, True))
             else:
                 act.writes.append((kind, rel, True))
     return act
 
 
 def _touches_store(act):
-    for kind, rel, _ in act.writes:
+    """None, or the id of the entry file the action would change ("<id>" when it is not one entry file)."""
+    found = None
+    for rel in [w[1] for w in act.writes] + act.restores:
         pp = cmdparse.parts(rel)
         if pp and pp[0] == ".once":
-            return True
-    return False
+            if len(pp) == 3 and pp[1] == "entries" and pp[2].endswith(".md") and not cmdparse.has_glob(pp[2]):
+                return pp[2][:-3]
+            found = "<id>"
+    return found
 
 
 # --- does an entry's pattern match the action? ---------------------------------------------------
@@ -280,13 +300,11 @@ def _about(entry):
 
 
 def _deny_text(entry):
-    allowed = _short(entry.get("allowed"), 300) or "not stated. Ask the person what to do instead"
+    allowed = _short(entry.get("allowed"), 300) or "not stated, ask the person"
     return (
-        "once: blocked by a rule of this project that was broken before. Rule: %s Allowed way: %s. "
-        "Do not look for another way to do the same thing. Only the person can lift this block: if they tell "
-        "you in this conversation, in their own words, to do it anyway this one time, run "
-        "`once override %s --why \"<their words>\"` and then repeat the action."
-        % (_about(entry), allowed, entry["id"])
+        "once: blocked by a rule of this project. Rule: %s Allowed way: %s. To allow it one time, the person "
+        "types: approve override %s (then run: once override %s)"
+        % (_about(entry), allowed, entry["id"], entry["id"])
     )
 
 
@@ -478,15 +496,36 @@ def _active_with_pattern(root):
     return [e for e in entries if store.is_active(e) and has_pattern(e)]
 
 
+def _once_data(ctx):
+    """True for a Bash line the core runs as the plugin's own command, with its quoted text made inert.
+
+    The core escapes backticks and `$( )` inside such a call before it runs, so a rule that quotes a
+    forbidden command is text to store, not a command to judge.
+    """
+    if ctx.tool_name != "Bash":
+        return False
+    try:
+        import hooks
+        answer = hooks.allowed_once(ctx.tool_input.get("command"), ctx.root)
+        return bool(answer[0]) if isinstance(answer, tuple) else bool(answer)
+    except Exception:
+        return False
+
+
 def _pre_tool(ctx):
+    if _once_data(ctx):
+        ctx.proj.set("gate_sid", ctx.session_id)
+        ctx.proj.save()
+        return None
     act = _action(ctx)
     if act is None:
         return None
     if act.once:
         ctx.proj.set("gate_sid", ctx.session_id)
         ctx.proj.save()
-    if _touches_store(act):
-        return {"deny": OWN_MESSAGE}
+    own = _touches_store(act)
+    if own:
+        return {"deny": own_message(own)}
     if not act.writes and not act.cmds:
         return None
     _remember(ctx, act)
@@ -552,9 +591,9 @@ def on_post_tool(ctx):
             if not label:
                 left.append(entry_id)
                 continue
-            who = (overrides.pop(entry_id) or {}).get("who") or "the person"
+            who = (overrides.pop(entry_id) or {}).get("approved_by") or "the person"
             _write_overrides(ctx.root, overrides)
-            store.save(ctx.root, entry, "override used (given by %s): %s. The block holds again" % (who, label))
+            store.save(ctx.root, entry, "override used (approved by %s): %s. The block holds again" % (who, label))
         ctx.st.set("gate_ov", left)
     except Exception as err:
         state.log(ctx.root, "gate.on_post_tool %s" % type(err).__name__)
@@ -736,6 +775,15 @@ def _strike_or_block(args, root, name):
         tail = ""
         if a.new is not None:
             tail = ' To keep it as a plain rule: once add %s --why "<the reason as said>"' % shlex.quote(new_text)
+        own = [p for p in (entry.get("paths") or [])] if entry is not None else []
+        if own:
+            # The rule has a scope. Whether it forbids writing there is the model's call, so it is offered, not assumed.
+            raise Refused(
+                "a block needs a pattern, or it stops nothing. If the rule means the files it applies to must not "
+                "be changed, run: %s   If it forbids a command instead, run: %s"
+                % (_line(name, args, extra="--paths " + " ".join(shlex.quote(p) for p in own)),
+                   _line(name, args, extra='--cmds "<the forbidden command>" "<every other spelling of it>" '
+                                           '--allowed "<what to do instead>"')))
         raise Refused(
             "a block needs a pattern, or it stops nothing. Run it again with the files or the command: %s"
             "   If no file and no command expresses this rule, it stays a reminder.%s"
@@ -788,51 +836,58 @@ def cli_block(args, root):
 
 def _id_why_parser(name):
     p = _Parser(prog="once " + name, add_help=False)
-    p.form = 'once %s <id> --why "<the person\'s words>"' % name
+    p.form = 'once %s <id> --why "<the reason, in your words>"' % name
     p.add_argument("id", nargs="?", default="")
     p.add_argument("--why", default="")
     return p
 
 
-def _id_why(args, root, name):
+def _blocking_entry(args, root, name):
     parser = _id_why_parser(name)
     a = parser.parse_args(args)
     if not a.id:
         raise Refused("which rule? Run: once list   then: %s" % parser.form)
     entry = store.find(root, a.id)
-    why = _short(a.why, 200)
-    return entry, why, parser.form.replace("<id>", entry["id"])
+    if entry.get("state") != "blocking":
+        raise Refused("%s is not a block (it is %s), so there is nothing to lift" % (entry["id"], entry.get("state")))
+    return entry, _short(a.why, 200) or "not stated"
+
+
+def _approved_by(root, action, entry):
+    """Only the person lifts a block. The core checks that they typed the approval, and says who they are.
+
+    Raises Refused, with what the person must type, when they did not. Nothing is written before this passes.
+    """
+    try:
+        import approval
+    except ImportError:
+        raise Refused("lifting a block needs the person's approval, and this version of once cannot check it. "
+                      "Nothing changed")
+    return str(approval.require(root, action, entry) or "the person")
 
 
 def cli_override(args, root):
-    """once override <id> --why "<the person's words>": lift the block for one action."""
-    entry, why, form = _id_why(args, root, "override")
-    if entry.get("state") != "blocking":
-        raise Refused("%s is not a block (it is %s), so there is nothing to override" % (entry["id"], entry.get("state")))
-    if not why:
-        raise Refused("an override is the person's decision and needs their own words. Run: %s" % form)
-    who = facts.person(root)
+    """once override <id> --why "...": lift the block for one action. Needs the person's typed approval."""
+    entry, why = _blocking_entry(args, root, "override")
+    who = _approved_by(root, "override", entry)
     today = facts.today()
-    store.save(root, entry, "override for one action, given by %s: %s" % (who, why))
+    store.save(root, entry, "override for one action, approved by %s; reason as worded by the agent: %s" % (who, why))
     overrides = _read_overrides(root)
-    overrides[entry["id"]] = {"who": who, "when": today, "why": why}
+    overrides[entry["id"]] = {"approved_by": who, "when": today, "agent_reason": why}
     _write_overrides(root, overrides)
     state.mark_capture(root)
-    return 0, ("the block on %s is lifted for the next one action it matches, then it holds again. Logged: %s, %s"
-               % (entry["id"], who, today))
+    return 0, ("the block on %s is lifted for the next one action it matches, then it holds again. Logged: "
+               "approved by %s, %s" % (entry["id"], who, today))
 
 
 def cli_unblock(args, root):
-    """once unblock <id> --why "...": back to live. The rule stays."""
-    entry, why, form = _id_why(args, root, "unblock")
-    if entry.get("state") != "blocking":
-        return 0, "%s is not a block (it is %s). Nothing changed" % (entry["id"], entry.get("state"))
-    if not why:
-        raise Refused("lifting a block is the person's decision and needs their own words. Run: %s" % form)
-    who = facts.person(root)
+    """once unblock <id> --why "...": back to live. The rule stays. Needs the person's typed approval."""
+    entry, why = _blocking_entry(args, root, "unblock")
+    who = _approved_by(root, "unblock", entry)
     entry["state"] = "live"
-    entry["strikes"] = list(entry.get("strikes") or []) + ["%s unblocked by %s: %s" % (facts.today(), who, why)]
-    store.save(root, entry, "unblocked by %s: %s. Back to live, the count starts again" % (who, why))
+    entry["strikes"] = list(entry.get("strikes") or []) + ["%s unblocked, approved by %s" % (facts.today(), who)]
+    store.save(root, entry, "unblocked, approved by %s; reason as worded by the agent: %s. Back to live, the count "
+                            "starts again" % (who, why))
     overrides = _read_overrides(root)
     if entry["id"] in overrides:
         overrides.pop(entry["id"])

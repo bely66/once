@@ -3,8 +3,12 @@
 Three moments, one matcher:
 
     on_session_start   whole-project entries and lessons, blocking ones first, then the newest
-    on_prompt          the one reminder line, and scoped entries the person's message names
-    on_pre_tool        scoped entries for the file being written or the command being run
+    on_subagent_start  the same entries for a subagent, in a smaller room, with the allowed way of
+                       each blocking rule. Never the protocol text: a subagent does not record
+    on_prompt          the one reminder line, scoped entries the person's message names, and the
+                       whole-project entries that did not fit in the start text
+    on_pre_tool        scoped entries for the file being written or the command being run, and an
+                       entry that did not fit in the start text when the work is about it
 
 `match_scoped(entry, paths, words)` is the only place that decides whether a
 scoped entry applies. It compares path PARTS, never prefixes, so `apps/web`
@@ -27,9 +31,12 @@ import store
 FILE_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 _OPERATORS = set("();<>|&")
 _GLOB = re.compile(r"[*?\[]")
+_OUTSIDE = re.compile(r"(?:^|[\s\"'`(\[<=])(?:~[\w.-]*|\.\.)?/[^\s/]+/[^\s]")  # /etc/x/y, ~/notes/x, ../other/x
 MAX_TEXT = 20000     # characters of a prompt or a command that are looked at
 MAX_TOKENS = 300
 TAIL_ROOM = 200      # UTF-16 units kept free for the closing lines
+SCOPES_ROOM = 400    # UTF-16 units for the list of folders and tasks that have a rule
+SUB_ROOM = 2000      # UTF-16 units of start text for one subagent
 
 
 def u16len(text):
@@ -287,17 +294,39 @@ def _ordered(root, entries):
     return sorted(newest, key=lambda e: e.get("state") != "blocking")
 
 
+def _one_line(text, limit=0):
+    text = re.sub(r"\s+", " ", str(text or "")).strip()
+    return text if not limit or len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
 def _line(entry):
-    import cli
-    return "- " + cli.describe(entry)
+    """One entry as it is delivered: the rule in full (the store holds at most 600 characters), who, when, why."""
+    bits = ["%s, %s" % (entry.get("who") or "?", entry.get("when") or "?")]
+    bits.append("applies to: %s" % (_one_line(entry.get("scope"), 120) or "whole project"))
+    if entry.get("until"):
+        bits.append("until %s" % _one_line(entry["until"], 120))
+    if entry.get("state") != "live":
+        bits.append(str(entry.get("state")))
+    return "- %s: %s | why: %s | %s" % (entry["id"], _one_line(entry.get("what"), 700), _one_line(entry.get("why"), 200),
+                                        "; ".join(bits))
 
 
-def _fit(lines, candidates, room):
+def _sub_line(entry):
+    """The line a subagent gets: the same, and for a blocking rule what to do instead."""
+    line = _line(entry)
+    if entry.get("state") == "blocking":
+        line += " | this action is denied. Instead: %s" % (
+            _one_line(entry.get("allowed"), 300) or "not stated, so leave it and say so in your answer")
+    return line
+
+
+def _fit(lines, candidates, room, line_of=None):
     """Add entry lines while they fit. Returns the entries that were added."""
+    line_of = line_of or _line
     shown = []
     used = u16len("\n".join(lines))
     for entry in candidates:
-        line = _line(entry)
+        line = line_of(entry)
         cost = u16len(line) + 1
         if used + cost > room:
             break
@@ -315,25 +344,167 @@ def _delivered_key(ctx):
     return "delivered" if not ctx.agent_id else "delivered_sub"
 
 
-def _scoped_block(ctx, paths, words, room):
-    """The text for the scoped entries that match and were not delivered yet, or ''."""
-    if not paths and not words:
-        return ""
-    key = _delivered_key(ctx)
-    matched = []
-    for entry in _ordered(ctx.root, _active(ctx.root)):
-        if not is_scoped(entry) or ctx.st.has(key, _token_for(ctx, entry)):
+# --- a rule that did not fit in the start text ---------------------------------------------------
+# A whole-project entry has no path and no task word, so the only thing that can say "the work is
+# about this rule" is its own text: it is relevant when it shares a word with the message, the
+# command or the file path. Words of four letters or more (three in other scripts), compared by
+# stem with a length bound like task words, and never a word that a quarter of the store uses
+# ("with", "every", the project's name). A wrong hit costs nothing: the rule holds for the whole
+# project anyway. A miss costs nothing either at a message: what is left follows there, newest first.
+
+MIN_WORD = 4
+COMMON_SHARE = 4     # a word used by more than 1 in 4 entries says nothing about one of them
+COMMON_FROM = 8      # ...once the store has this many entries
+
+
+def _content_words(text):
+    out = set()
+    for word in words_of(text):
+        if word.isdigit():
             continue
-        if match_scoped(entry, paths, words):
-            matched.append(entry)
-    if not matched:
+        if len(word) >= MIN_WORD or (len(word) == MIN_WORD - 1 and not word.isascii()):
+            out.add(word)
+    return out
+
+
+def _stems(word):
+    """The word and its forms cut by up to five letters, never under four."""
+    return {word[:k] for k in range(max(MIN_WORD, len(word) - 5), len(word) + 1)} if len(word) >= MIN_WORD else {word}
+
+
+class _Work(object):
+    """The words of the message, command or path, indexed once so that 300 rules stay cheap."""
+
+    def __init__(self, words):
+        self.words = set(w for w in (words or []) if isinstance(w, str) and not w.isdigit()
+                         and (len(w) >= MIN_WORD or (len(w) == MIN_WORD - 1 and not w.isascii())))
+        self.short = set(w for w in (words or []) if isinstance(w, str) and len(w) == MIN_WORD - 1 and not w.isdigit())
+        self.stems = set()
+        for word in list(self.words)[:MAX_TOKENS * 4]:
+            self.stems |= _stems(word)
+
+    def has(self, word):
+        if word in self.stems or word in self.short or (len(word) >= 7 and word[:-1] in self.stems):
+            return True
+        return len(word) > MIN_WORD and not self.words.isdisjoint(_stems(word))
+
+    def count(self, rule_words):
+        return sum(1 for word in rule_words if self.has(word))
+
+    def about(self, rule_words):
+        for word in rule_words:
+            if word in self.stems or (len(word) >= 7 and word[:-1] in self.stems):
+                return True
+            if len(word) > MIN_WORD and not self.words.isdisjoint(_stems(word)):
+                return True
+        return False
+
+
+def _common_words(entries):
+    if len(entries) < COMMON_FROM:
+        return set()
+    seen = {}
+    for entry in entries:
+        for word in _content_words(entry.get("what")):
+            seen[word] = seen.get(word, 0) + 1
+    return {word for word, n in seen.items() if n * COMMON_SHARE > len(entries)}
+
+
+def _named_in_words(entry, work, common):
+    """A message that names no path can still be about a scoped entry: it says the folder's name.
+
+    True when a word of the message is the name of the entry's own folder or file (the last part
+    of one of its paths: `pricing` for apps/web/src/pages/pricing/**), or when two different
+    words of the rule's text are in the message. One shared word of the text is not enough here:
+    a scoped rule that comes up everywhere is the failure its scope exists to prevent.
+    """
+    for pattern in entry.get("paths") or []:
+        names = [p for p in (_parts(pattern) or []) if not _GLOB.search(p)]
+        if names and work.count(w for w in words_of(names[-1]) if len(w) >= MIN_WORD - 1 and not w.isdigit()):
+            return True
+    return work.count(_content_words(entry.get("what")) - common) >= 2
+
+
+def note_own(ctx, command):
+    """Remember, as hashes, the texts of a `once` command this session runs.
+
+    The entry it makes is then not delivered back to the session that wrote it. Per session, so
+    another session working at the same time still gets the entry.
+    """
+    try:
+        tokens = shlex.split(str(command or "")[:MAX_TEXT])
+    except ValueError:
+        return
+    kept = ctx.st.get("own_texts")
+    kept = kept if isinstance(kept, list) else []
+    for token in tokens[1:40]:
+        text = store.normalize(token)
+        if token.startswith("-") or " " not in text:
+            continue
+        mark = state.h(text)
+        if mark not in kept:
+            kept.append(mark)
+    ctx.st.set("own_texts", kept[-200:])
+
+
+def _own(ctx, entry, own_texts):
+    return bool(own_texts) and state.h(store.normalize(entry.get("what"))) in own_texts
+
+
+def _later_block(ctx, paths, words, room, fill=False, by_words=True):
+    """The text for the entries that were not delivered yet and belong to this moment, or ''.
+
+    A scoped entry belongs when its path or task matches. An entry that did not fit in the start
+    text belongs when its text shares a word with the work. With `fill` (a message of the person)
+    the rest of what did not fit follows as far as the room allows. Blocking entries go first,
+    then the ones that belong, then the newest.
+    """
+    key = _delivered_key(ctx)
+    active = _active(ctx.root)
+    own_texts = set(x for x in (ctx.st.get("own_texts") or []) if isinstance(x, str))
+    waiting = [e for e in active if not ctx.st.has(key, _token_for(ctx, e)) and not _own(ctx, e, own_texts)]
+    if not waiting:
         return ""
-    lines = ["once: kept earlier for this part of the project. Apply what fits, and say who decided and why:"]
-    shown = _fit(lines, matched, room - 60)
+    # Only what the start text of this session left out. An entry made during the session is not
+    # brought back to the model that just wrote it.
+    left_over = set(x for x in (ctx.st.get("start_left") or []) if isinstance(x, str))
+    if ctx.agent_id:
+        # A subagent has its own start text, so also its own list of what that text left out.
+        mark = ctx.agent_id + ":"
+        left_over |= set(x[len(mark):] for x in (ctx.st.get("sub_left") or []) if isinstance(x, str) and x.startswith(mark))
+    work = _Work(set(words or []) | words_of(" ".join(paths or [])))
+    common = _common_words(active) if work.words else set()
+    belongs, rest = [], []
+    for entry in _ordered(ctx.root, waiting):
+        hit = False
+        if is_scoped(entry) and (paths or words):
+            hit = match_scoped(entry, paths, words)
+            if not hit and fill and by_words and not paths and not ctx.agent_id:
+                # The message names no path. Its words may still name the entry's folder.
+                hit = _named_in_words(entry, work, common)
+        if not hit and entry.get("id") in left_over:
+            hit = bool(work.words) and work.about(_content_words(entry.get("what")) - common)
+            if not hit:
+                if fill and not ctx.agent_id:
+                    rest.append(entry)
+                continue
+        if hit:
+            belongs.append(entry)
+    chosen = belongs + rest
+    if not chosen:
+        return ""
+    chosen.sort(key=lambda e: e.get("state") != "blocking")  # stable: the order above is kept inside each group
+    if ctx.agent_id:
+        # A subagent is told the rule and nothing else: no request to name who decided.
+        lines = ["once: kept for this project and not shown to you yet. Apply what fits:"]
+    else:
+        lines = ["once: kept earlier and not shown yet in this session. Apply what fits, and say who decided and why:"]
+    shown = _fit(lines, chosen, room - 110, _sub_line if ctx.agent_id else None)
     if not shown:
         return ""
-    if len(shown) < len(matched):
-        lines.append("(%d more not shown. Run: once list)" % (len(matched) - len(shown)))
+    if len(shown) < len(chosen):
+        more = len(chosen) - len(shown)
+        lines.append("(%d more not shown. %sRun: once list)" % (more, "They follow with the next messages. " if fill else ""))
     text = "\n".join(lines)
     if u16len(text) > room:
         return ""
@@ -358,17 +529,21 @@ def _session_start(ctx):
     # A new start, a resume, a clear or a compaction: what was shown before may be gone from the context.
     ctx.st.set("delivered", [])
     ctx.st.set("delivered_sub", [])
+    ctx.st.set("sub_left", [])
+    ctx.st.set("start_left", [])
+    ctx.st.set("own_texts", [])
     active = _active(ctx.root)
     if not active:
         text = "## Entries\nNothing is kept for this project yet."
         return {"context": text} if u16len(text) <= ctx.context_left() else None
     here = [_rel(ctx, ctx.cwd, ctx.root)]  # a session started in a subfolder is already there
-    full, later = [], 0
+    full, scoped = [], []
     for entry in _ordered(ctx.root, active):
         if not is_scoped(entry) or entry.get("kind") == "lesson" or match_scoped(entry, here, []):
             full.append(entry)
         else:
-            later += 1
+            scoped.append(entry)
+    later = len(scoped)
     room = ctx.context_left()
     lines = ["## Entries"]
     shown = _fit(lines, full, room - TAIL_ROOM)
@@ -376,15 +551,85 @@ def _session_start(ctx):
     if left:
         lines.append("(%d more not shown. Run: once list)" % left)
     if later:
+        # Where they apply, not what they say: a model that knows a folder has a rule looks before
+        # it edits there, and the rule itself stays out of sessions that never go there.
         lines.append(
-            "(%d %s to specific folders or tasks and %s shown when the work gets there.)"
+            "(%d %s to specific folders or tasks and %s shown when the work gets there%s)"
             % (later, "more apply" if shown or left else ("applies" if later == 1 else "apply"),
-               "is" if later == 1 else "are")
+               "is" if later == 1 else "are", _scopes(scoped, min(SCOPES_ROOM, room - u16len("\n".join(lines)) - 160)))
         )
     text = "\n".join(lines)
     if u16len(text) > room:
+        ctx.st.set("start_left", [e["id"] for e in full])  # no room for the section at all: all of it waits
         return None
     ctx.st.set("delivered", sorted(e["id"] for e in shown))
+    ctx.st.set("start_left", [e["id"] for e in full[len(shown):]])
+    return {"context": text}
+
+
+def _scopes(entries, room):
+    """': apps/web/**; task commit; and 3 more.' for the scoped entries, as far as the room allows."""
+    names = []
+    for entry in entries:
+        for path in entry.get("paths") or []:
+            name = _one_line(path, 80)
+            if name and name not in names:
+                names.append(name)
+        for task in entry.get("task") or []:
+            name = "task " + _one_line(task, 40)
+            if name not in names:
+                names.append(name)
+    out, used = [], 2
+    for name in names:
+        cost = u16len(name) + 2
+        if used + cost > room - 20:
+            break
+        out.append(name)
+        used += cost
+    if not out:
+        return "."
+    more = len(names) - len(out)
+    return ": " + "; ".join(out) + ("; and %d more." % more if more else ".")
+
+
+def _project_wide(entry):
+    """What a start text lists in full: an entry for the whole project, or a lesson."""
+    return not is_scoped(entry) or entry.get("kind") == "lesson"
+
+
+def on_subagent_start(ctx):
+    """The project's rules for a subagent that starts: blocking ones first, in at most SUB_ROOM units."""
+    try:
+        return _subagent_start(ctx)
+    except Exception as err:
+        _pass_timeout(err)
+        _log(ctx, "deliver.on_subagent_start %s" % type(err).__name__)
+        return None
+
+
+def _subagent_start(ctx):
+    if not ctx.agent_id:
+        return None
+    # Every blocking rule, so the subagent knows what is denied before it tries, then what the
+    # main session gets in full at its start: whole-project entries and lessons.
+    wanted = [e for e in _ordered(ctx.root, _active(ctx.root)) if e.get("state") == "blocking" or _project_wide(e)]
+    if not wanted:
+        return None
+    room = min(SUB_ROOM, ctx.context_left())
+    lines = ["## Entries", "Kept for this project in earlier sessions. Apply the ones that fit your task."]
+    shown = _fit(lines, wanted, room - 90, _sub_line)
+    if not shown:
+        return None
+    left = len(wanted) - len(shown)
+    if left:
+        lines.append("(%d more not shown. Each is shown when your work gets to it.)" % left)
+    text = "\n".join(lines)
+    if u16len(text) > room:
+        return None
+    for entry in shown:
+        ctx.st.add("delivered_sub", _token_for(ctx, entry))
+    for entry in wanted[len(shown):]:
+        ctx.st.add("sub_left", _token_for(ctx, entry))
     return {"context": text}
 
 
@@ -408,7 +653,11 @@ def on_prompt(ctx):
         block = ""
         if room > 0:
             try:
-                block = _scoped_block(ctx, prompt_paths(ctx, prompt), words_of(prompt), room)
+                said = words_of(re.sub(r"\S+://\S+", " ", prompt[:MAX_TEXT]))  # a link is not a word of the message
+                # A message that names a path, inside the project or outside it, has said where the
+                # work is: its other words do not move a folder rule there.
+                elsewhere = bool(_OUTSIDE.search(prompt[:MAX_TEXT]))
+                block = _later_block(ctx, prompt_paths(ctx, prompt), said, room, fill=True, by_words=not elsewhere)
             except Exception as err:
                 _pass_timeout(err)
                 _log(ctx, "deliver.on_prompt %s" % type(err).__name__)
@@ -446,8 +695,9 @@ def _pre_tool(ctx):
         if reads_store and not ctx.agent_id:
             state.turn(ctx.st)["read_store"] = True
         if own:
+            note_own(ctx, command)
             return None
     else:
         return None
-    text = _scoped_block(ctx, paths, words, ctx.context_left())
+    text = _later_block(ctx, paths, words, ctx.context_left())
     return {"context": text} if text else None

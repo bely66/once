@@ -103,9 +103,13 @@ class Writes(unittest.TestCase):
         self.assertEqual(self.w("cp a f.sql"), [("into", "f.sql")])
         self.assertEqual(self.w("rm -f f.sql"), [("rm", "f.sql")])
         self.assertEqual(self.w("truncate -s 0 f.sql"), [("w", "0"), ("w", "f.sql")])
-        self.assertEqual(self.w("git checkout HEAD~1 -- f.sql"), [("w", "f.sql")])
-        self.assertEqual(self.w("git checkout HEAD~1 f.sql"), [("w?", "HEAD~1"), ("w?", "f.sql")])
-        self.assertEqual(self.w("git restore --source HEAD~1 f.sql"), [("w", "f.sql")])
+        self.assertEqual(self.w("git checkout HEAD~1 -- f.sql"), [("tree", "f.sql")])
+        self.assertEqual(self.w("git checkout HEAD~1 f.sql"), [("co", "HEAD~1")])
+        self.assertEqual(self.w("git restore --source HEAD~1 f.sql"), [("tree", "f.sql")])
+        self.assertEqual(self.w("git restore --source=v1 -- f.sql"), [("tree", "f.sql")])
+        for line in ("git checkout -- f.sql", "git checkout HEAD -- f.sql", "git checkout f.sql", "git restore f.sql",
+                     "git restore --source=HEAD f.sql", "git restore --staged f.sql", "git restore -s HEAD~1 --staged f.sql"):
+            self.assertEqual(self.w(line), [("restore", "f.sql")], line)
         self.assertEqual(self.w("git mv f.sql g.sql"), [("rm", "f.sql"), ("into", "g.sql")])
         self.assertEqual(self.w("git rm f.sql"), [("rm", "f.sql")])
         self.assertEqual(self.w("perl -pi -e 's/a/b/' f.sql"), [("w", "f.sql")])
@@ -113,10 +117,13 @@ class Writes(unittest.TestCase):
 
     def test_reads_write_nothing(self):
         for line in ("cat f.sql", "grep -n x f.sql", "less f.sql", "git diff f.sql", "git log -- f.sql", "sed -n 1p f.sql",
-                     "git restore --staged f.sql", "git rm --cached f.sql", "perl -Mstrict -ne print f.sql", "cat < f.sql",
+                     "git rm --cached f.sql", "perl -Mstrict -ne print f.sql", "cat < f.sql",
                      "echo x 2>&1", "git status"):
             self.assertEqual(self.w(line), [], line)
-            self.assertTrue(all(c.is_read(s) for s in c.parse(line)) or line.startswith(("sed", "git r", "perl")), line)
+            self.assertTrue(all(c.is_read(s) for s in c.parse(line)) or line.startswith(("sed", "git rm", "perl")), line)
+        for line in ("ls -a .dev 2>/dev/null", "ls >/dev/null 2>&1", "git status 2> /dev/null", "cat x &>/dev/null"):
+            self.assertTrue(c.is_read(c.parse(line)[0]), line)
+        self.assertFalse(c.is_read(c.parse("ls > listing.txt")[0]))
         self.assertFalse(c.is_read(c.parse("pnpm test")[0]))
         self.assertFalse(c.is_read(c.parse("echo x > f")[0]))
 

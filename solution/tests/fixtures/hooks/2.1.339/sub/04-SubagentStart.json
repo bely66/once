@@ -1,0 +1,9 @@
+{
+ "agent_id": "aa1802ec2e9b2ff07",
+ "agent_type": "general-purpose",
+ "cwd": "/work/project",
+ "hook_event_name": "SubagentStart",
+ "prompt_id": "00000000-0000-4000-8000-000000000000",
+ "session_id": "00000000-0000-4000-8000-000000000000",
+ "transcript_path": "/home/person/.claude/projects/-work-proj-sub/00000000-0000-4000-8000-000000000000.jsonl"
+}

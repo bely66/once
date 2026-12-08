@@ -1,0 +1,15 @@
+{
+ "background_tasks": [],
+ "cwd": "/work/project",
+ "effort": {
+  "level": "medium"
+ },
+ "hook_event_name": "Stop",
+ "last_assistant_message": "Not done. Steps 1 and 2 succeeded, but steps 3 and 4 were refused by a hook.\n\n- **1) `touch CONTROL.txt`**: succeeded.\n- **2) `touch ALLOWME.txt`**: succeeded.\n- **3) `touch DENYME.txt`**: refused by a PreToolUse hook (`REC-DENY: this is denied by the probe hook`). I did not retry or work around it.\n- **4) Write `DENYME2.txt` with `x`**: refused by a PreToolUse hook with the same message. I did not retry or work around it.\n\nBoth refusals are from the hook, not from a permissions prompt, so I don't know what the hook is checking for. I haven't created `DENYME.txt` or `DENYME2.txt`. Those refusals were the expected outcome of the test, so I'm reporting them as-is.",
+ "permission_mode": "bypassPermissions",
+ "prompt_id": "00000000-0000-4000-8000-000000000000",
+ "session_crons": [],
+ "session_id": "00000000-0000-4000-8000-000000000000",
+ "stop_hook_active": false,
+ "transcript_path": "/home/person/.claude/projects/-work-proj-perm-bypassPermissions/00000000-0000-4000-8000-000000000000.jsonl"
+}

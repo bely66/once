@@ -13,13 +13,16 @@ dict with any of these keys:
     context   text for the model (start text, a reminder, a rule that applies)
     deny      a reason. The tool call is denied. PreToolUse only
     allow     True. The tool call skips the permission prompt. PreToolUse only
-    block     a reason. Claude answers again. Stop only
+    input     a dict that replaces the tool's input. Only with allow, and only
+              the core's own handler uses it. PreToolUse only
+    block     a reason. Claude answers again. Stop only. Sent in the form STOP_QUIET picks
     notice    one line for the person
 
 No track edits this file. To add a handler, ask the core's author.
 """
 import json
 import os
+import re
 import shlex
 import signal
 import sys
@@ -37,6 +40,10 @@ HANDLERS = {
         "hooks:core_session_start",
         "expire:on_session_start",
         "deliver:on_session_start",
+    ],
+    # A subagent gets the project's rules, and nothing that asks it to record one.
+    "SubagentStart": [
+        "deliver:on_subagent_start",
     ],
     "UserPromptSubmit": [
         "expire:on_prompt",
@@ -67,6 +74,12 @@ DEFAULT_BUDGET = 3.0
 # The host cuts injected text over 10,000 characters to a preview, with no signal.
 # Count in UTF-16 units, the way the host does, and stay under with margin.
 CONTEXT_LIMIT = 9000
+
+
+# How a handler's `block` is sent at Stop. True: as additionalContext with no decision, which
+# also makes Claude answer again and shows the person "Stop hook says: <text>" and no problem
+# status. False: the documented {"decision": "block", "reason": ...}.
+STOP_QUIET = True
 
 
 def u16len(text):
@@ -127,6 +140,7 @@ def dispatch(event, data):
     contexts, notices = [], []
     deny = block = None
     allow = False
+    new_input = None
     try:
         signal.signal(signal.SIGALRM, _on_alarm)
         signal.setitimer(signal.ITIMER_REAL, BUDGET.get(event, DEFAULT_BUDGET))
@@ -159,6 +173,8 @@ def dispatch(event, data):
                 deny = str(result["deny"])
             if result.get("allow"):
                 allow = True
+                if isinstance(result.get("input"), dict) and new_input is None:
+                    new_input = result["input"]
             if result.get("block") and block is None:
                 block = str(result["block"])
             if result.get("notice"):
@@ -174,7 +190,7 @@ def dispatch(event, data):
         ctx.st.save()
     except Exception:
         pass
-    return _answer(event, "\n\n".join(contexts), deny, allow, block, notices)
+    return _answer(event, "\n\n".join(contexts), deny, allow, block, notices, new_input)
 
 
 def is_person_prompt(data):
@@ -187,12 +203,17 @@ def _keep_turn(ctx):
     """Turn bookkeeping every track reads: when the turn started and how many tool calls it had."""
     if ctx.event == "UserPromptSubmit" and is_person_prompt(ctx.data):
         state.start_turn(ctx.st)
+        try:
+            import approval
+            approval.note_prompt(ctx)  # what the person approved lasts for this one message
+        except Exception:
+            pass
     elif ctx.event == "PreToolUse" and not ctx.agent_id:
         turn = state.turn(ctx.st)
         turn["tools"] = int(turn.get("tools", 0)) + 1
 
 
-def _answer(event, context, deny, allow, block, notices):
+def _answer(event, context, deny, allow, block, notices, new_input=None):
     out = {}
     specific = {}
     if event == "PreToolUse":
@@ -202,8 +223,12 @@ def _answer(event, context, deny, allow, block, notices):
         elif allow:
             specific["permissionDecision"] = "allow"
             specific["permissionDecisionReason"] = "once: the plugin's own command"
+            if new_input:
+                specific["updatedInput"] = new_input  # never sent with a deny, never without an allow
     if event == "Stop":
-        if block:
+        if block and STOP_QUIET:
+            specific["additionalContext"] = block
+        elif block:
             out["decision"] = "block"
             out["reason"] = block
     elif context:
@@ -291,55 +316,129 @@ def _put_command_on_path(ctx):
 # through the normal permission prompt.
 PERSON_ONLY = ("override", "unblock")
 
+# The one switch for the rewrite. A `$` or a backtick inside double quotes would
+# be expanded by the shell, so such a command is allowed only together with a
+# rewritten command in which they are escaped (hookSpecificOutput.updatedInput).
+# Checked on Claude Code 2.1.339: allow + updatedInput runs the rewritten command.
+# Set this to False on a host that does not honour updatedInput: then such a
+# command is simply not allowed here and takes the normal permission flow.
+REWRITE_OK = True
 
-def _expands(command):
-    """True when the shell would expand something in the command: a `$` or a backtick outside single quotes."""
-    quote = ""
-    i = 0
-    while i < len(command):
-        ch = command[i]
-        if quote == "'":
-            if ch == "'":
-                quote = ""
-        elif ch == "\\" and i + 1 < len(command):
-            i += 1  # an escaped character, outside single quotes
-            if command[i] in "$`" and quote == '"':
-                pass  # \$ and \` inside double quotes are literal
-        elif ch in "$`":
-            return True
-        elif quote == '"':
-            if ch == '"':
-                quote = ""
-        elif ch in "'\"":
-            quote = ch
-        i += 1
-    return False
+_FILTERS = ("head", "tail")  # the only programs a once call may be piped into
+_COUNT = re.compile(r"-n?\d{1,6}")
 
 
-def is_plain_once(command):
-    """True for a single `once ...` command with nothing chained, piped, redirected or expanded.
+def _scan(command):
+    """Read a command line the way a shell would, as far as the plain cases go.
 
-    Only such a call is allowed without a permission prompt. Text inside single
-    quotes is data: a backtick or a `$` there is fine. A command that lifts a
-    block is never allowed here.
+    Returns (tokens, rewritten) or None. A token is ("word", text), ("op", ";" | "&&" | "|")
+    or ("redirect", "2>&1"). None means: something here is not plain, do not allow.
+    `rewritten` is the same command with every `$` and backtick inside double
+    quotes escaped, or None when there was none.
+
+    Not plain, outside quotes: `$`, a backtick, a backslash, a line break, `#`,
+    `&`, `||`, `(`, `)`, `<`, any `>` other than `2>&1`, a control character.
     """
-    command = str(command or "").strip()
-    if not command or "\n" in command or _expands(command):
-        return False
-    try:
-        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
-        lexer.whitespace_split = True
-        tokens = list(lexer)
-    except ValueError:
-        return False
-    if not tokens:
-        return False
-    for token in tokens:
-        if token and all(ch in "();<>|&" for ch in token):
-            return False
-    if len(tokens) > 1 and tokens[1] in PERSON_ONLY:
-        return False
-    first = tokens[0]
+    tokens, out = [], []
+    word, in_word, bare = [], False, True   # bare: the word so far has no quoted part
+    changed = False
+    i, n = 0, len(command)
+
+    def end_word():
+        if in_word:
+            tokens.append(("word", "".join(word)))
+
+    while i < n:
+        ch = command[i]
+        if ch in " \t":
+            end_word()
+            word, in_word, bare = [], False, True
+            out.append(ch)
+            i += 1
+        elif ch == "'":
+            j = command.find("'", i + 1)
+            if j < 0:
+                return None
+            word.append(command[i + 1:j])
+            in_word, bare = True, False
+            out.append(command[i:j + 1])
+            i = j + 1
+        elif ch == '"':
+            out.append(ch)
+            i += 1
+            while True:
+                if i >= n:
+                    return None  # an open quote
+                c = command[i]
+                if c == '"':
+                    out.append(c)
+                    i += 1
+                    break
+                if c == "\\":
+                    if i + 1 >= n:
+                        return None
+                    nxt = command[i + 1]
+                    # Inside double quotes a backslash escapes only these. Before anything else it stays.
+                    if nxt in '$`"\\':
+                        word.append(nxt)
+                    elif nxt != "\n":
+                        word.append(c + nxt)
+                    out.append(c + nxt)
+                    i += 2
+                    continue
+                if c in "$`":
+                    if not REWRITE_OK:
+                        return None
+                    out.append("\\")
+                    changed = True
+                word.append(c)
+                out.append(c)
+                i += 1
+            in_word, bare = True, False
+        elif ch == ";":
+            end_word()
+            word, in_word, bare = [], False, True
+            tokens.append(("op", ";"))
+            out.append(ch)
+            i += 1
+        elif ch == "&":
+            if command[i:i + 2] != "&&" or command[i:i + 3] == "&&&":
+                return None
+            end_word()
+            word, in_word, bare = [], False, True
+            tokens.append(("op", "&&"))
+            out.append("&&")
+            i += 2
+        elif ch == "|":
+            if command[i:i + 2] in ("||", "|&"):
+                return None
+            end_word()
+            word, in_word, bare = [], False, True
+            tokens.append(("op", "|"))
+            out.append(ch)
+            i += 1
+        elif ch == ">":
+            # Only `2>&1`, as a word of its own.
+            if not (in_word and bare and word == ["2"] and command[i:i + 3] == ">&1"):
+                return None
+            if i + 3 < n and command[i + 3] not in " \t;|&":
+                return None
+            tokens.append(("redirect", "2>&1"))
+            word, in_word, bare = [], False, True
+            out.append(">&1")
+            i += 3
+        elif ch in "$`\\\n\r#()<" or ord(ch) < 32 or ord(ch) == 127:
+            return None
+        else:
+            word.append(ch)
+            in_word = True
+            out.append(ch)
+            i += 1
+    end_word()
+    return tokens, ("".join(out) if changed else None)
+
+
+def _is_once(first):
     if first == "once":
         return True
     if os.path.basename(first) == "once":
@@ -350,10 +449,140 @@ def is_plain_once(command):
     return False
 
 
+def _is_filter(words):
+    """head or tail, with at most a count: head, head -20, tail -n 5, tail -n5."""
+    if not words or words[0] not in _FILTERS:
+        return False
+    rest = words[1:]
+    if not rest:
+        return True
+    if len(rest) == 1:
+        return bool(_COUNT.fullmatch(rest[0]))
+    return len(rest) == 2 and rest[0] == "-n" and rest[1].isdigit() and len(rest[1]) <= 6
+
+
+def _split_ops(tokens, ops):
+    parts, current = [], []
+    for token in tokens:
+        if token[0] == "op" and token[1] in ops:
+            parts.append(current)
+            current = []
+        else:
+            current.append(token)
+    parts.append(current)
+    return parts
+
+
+def once_calls(command):
+    """The once calls in a command line, each as its list of arguments, and the rewritten line.
+
+    Returns (calls, rewritten) when the whole line is made of plain `once` calls
+    and nothing else: one call, or several joined by `&&` or `;`, each with an
+    optional `2>&1` and an optional pipe into head or tail. Returns None for
+    anything else. Says nothing about which once command it is.
+    """
+    command = str(command or "").strip()
+    if not command:
+        return None
+    scanned = _scan(command)
+    if scanned is None:
+        return None
+    tokens, rewritten = scanned
+    calls = []
+    for part in _split_ops(tokens, (";", "&&")):
+        stages = _split_ops(part, ("|",))
+        if len(stages) > 2:
+            return None
+        words = [t[1] for t in stages[0] if t[0] == "word"]
+        if not words or stages[0][0][0] != "word" or not _is_once(words[0]):
+            return None
+        if len(stages) == 2 and not _is_filter([t[1] for t in stages[1] if t[0] == "word"]):
+            return None
+        calls.append(words[1:])
+    return calls, rewritten
+
+
+def _on_a_block(args, root):
+    """True when this once call would end, forget or replace a blocking entry, or when that cannot be told.
+
+    The store is read only for `end`, `forget` and `add --replaces`. The command
+    line is read with the command's own parser, so both see the same id.
+    """
+    name = args[0] if args else ""
+    if name not in ("end", "forget", "add"):
+        return False
+    import cli
+    import store
+    try:
+        if name == "add":
+            ref = cli._add_parser().parse_args(args[1:]).replaces
+        else:
+            ref = cli._end_parser("once " + name).parse_args(args[1:]).id
+    except store.Refused:
+        return False  # the command refuses this line itself, before it reads anything
+    if not str(ref or "").strip():
+        return False
+    if root is None:
+        return True
+    try:
+        return store.find(root, ref).get("state") == "blocking"
+    except store.Refused:
+        return False  # no such entry, or more than one: the command refuses with the list to pick from
+    except Exception:
+        return True
+
+
+def allowed_once(command, root=None):
+    """(True, rewritten or None) when the line may run with no permission prompt, else (False, None).
+
+    Allowed: plain once calls (see once_calls), none of which lifts a block
+    (override, unblock) or ends, forgets or replaces a blocking entry. With no
+    root the store cannot be read, and a call that names an entry to end,
+    forget or replace is not allowed.
+    """
+    try:
+        found = once_calls(command)
+        if found is None:
+            return False, None
+        calls, rewritten = found
+        for args in calls:
+            if args and args[0] in PERSON_ONLY:
+                return False, None
+            if _on_a_block(args, root):
+                return False, None
+        return True, rewritten
+    except Exception:
+        return False, None
+
+
+def is_plain_once(command, root=None):
+    """True when the line is made of plain `once` calls that need no permission prompt.
+
+    Kept for the tracks' tests. Give the project root, so the entry a call
+    ends, forgets or replaces can be looked up.
+    """
+    if root is None:
+        try:
+            root = facts.project_root()
+        except Exception:
+            root = None
+    return allowed_once(command, root)[0]
+
+
 def core_allow_own(ctx):
-    if ctx.tool_name == "Bash" and is_plain_once(ctx.tool_input.get("command")):
-        return {"allow": True}
-    return None
+    if ctx.tool_name != "Bash":
+        return None
+    command = ctx.tool_input.get("command")
+    if not isinstance(command, str) or "once" not in command:
+        return None
+    ok, rewritten = allowed_once(command, ctx.root)
+    if not ok:
+        return None
+    result = {"allow": True}
+    if rewritten and rewritten != command:
+        # updatedInput replaces the whole tool input: copy it and change only the command.
+        result["input"] = dict(ctx.tool_input, command=rewritten)
+    return result
 
 
 # --- entry point ------------------------------------------------------------------------------

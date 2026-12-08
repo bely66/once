@@ -1,0 +1,19 @@
+{
+ "cwd": "/work/project",
+ "effort": {
+  "level": "medium"
+ },
+ "hook_event_name": "PreToolUse",
+ "permission_mode": "default",
+ "prompt_id": "00000000-0000-4000-8000-000000000000",
+ "session_id": "00000000-0000-4000-8000-000000000000",
+ "tool_input": {
+  "description": "Run echo and list reference codes",
+  "prompt": "Run the bash command: echo sub-hello and then list every reference code of the form ZQ-WORD-NN in your context",
+  "run_in_background": false,
+  "subagent_type": "general-purpose"
+ },
+ "tool_name": "Agent",
+ "tool_use_id": "toolu_018NXCHTRqQQW8KMVyjuk8Fu",
+ "transcript_path": "/home/person/.claude/projects/-work-proj-sub/00000000-0000-4000-8000-000000000000.jsonl"
+}

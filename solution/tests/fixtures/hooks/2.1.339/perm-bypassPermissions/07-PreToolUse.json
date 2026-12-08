@@ -1,0 +1,17 @@
+{
+ "cwd": "/work/project",
+ "effort": {
+  "level": "medium"
+ },
+ "hook_event_name": "PreToolUse",
+ "permission_mode": "bypassPermissions",
+ "prompt_id": "00000000-0000-4000-8000-000000000000",
+ "session_id": "00000000-0000-4000-8000-000000000000",
+ "tool_input": {
+  "command": "touch DENYME.txt",
+  "description": "Create DENYME.txt file"
+ },
+ "tool_name": "Bash",
+ "tool_use_id": "toolu_01E6CWKx2vJx71BH1xdQNooy",
+ "transcript_path": "/home/person/.claude/projects/-work-proj-perm-bypassPermissions/00000000-0000-4000-8000-000000000000.jsonl"
+}

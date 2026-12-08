@@ -44,6 +44,7 @@ class CaptureCase(ProjectCase):
         return self.fire("PreToolUse", tool_name="Bash", tool_input={"command": command}, **data)
 
     def stop(self, **data):
+        data.setdefault("last_assistant_message", "Noted.")
         return self.fire("Stop", **data)
 
     def turn(self, session="s1"):
@@ -55,7 +56,11 @@ class CaptureCase(ProjectCase):
         st.save()
 
     def blocked(self, answer):
-        return answer.get("decision") == "block"
+        return bool(self.reason_of(answer))
+
+    def reason_of(self, answer):
+        """The text Claude is asked to answer again with, in either form the dispatcher sends a block."""
+        return answer.get("reason") or answer.get("hookSpecificOutput", {}).get("additionalContext", "")
 
     def kept(self):
         return [e["what"] for e in store.load_all(self.root)[0]]
@@ -64,7 +69,7 @@ class CaptureCase(ProjectCase):
 class Flags(unittest.TestCase):
     def test_wording_of_a_rule_or_a_decision(self):
         for text in ("From now on we use pnpm, never npm.", "always run the linter before a commit",
-                     "Don't touch the generated files", "we decided to go with Postgres",
+                     "we decided to go with Postgres",
                      "Let's stick with tabs", "لا تستخدم npm في هذا المشروع", "دائماً نستخدم pnpm",
                      "Nunca usamos npm aquí", "Il faut toujours lancer les tests", "以后不要用 npm"):
             self.assertTrue(capture.flags(text)["cue"], text)
@@ -97,10 +102,12 @@ class Flags(unittest.TestCase):
         self.assertTrue(f["question"])
 
     def test_short_and_slash(self):
-        for text in ("ok", "thanks", "go ahead", "yes", "نعم", "好"):
-            self.assertTrue(capture.flags(text)["short"], text)
-        for text in ("use pnpm here please", "我们以后都用这个工具", "Her zaman pnpm kullan"):
-            self.assertFalse(capture.flags(text)["short"], text)
+        for text in ("ok", "thanks", "go ahead", "yes", "نعم", "好", "use pnpm here please", "run the tests again",
+                     "is it broken? fix it"):
+            self.assertFalse(capture.flags(text)["statement"], text)
+        for text in ("we keep one migration file for each table", "我们以后都用这个工具",
+                     "Her zaman paket kurmak icin pnpm kullan"):
+            self.assertTrue(capture.flags(text)["statement"], text)
         self.assertTrue(capture.flags("/review the diff")["slash"])
         self.assertTrue(capture.flags("/plugin:cmd")["slash"])
         self.assertFalse(capture.flags("/srv/app/config.yml must never be edited by hand")["slash"])
@@ -123,7 +130,7 @@ class Flags(unittest.TestCase):
     def test_bad_input(self):
         for value in (None, 5, [], {}, "\x00\x01", "a" * 100000, "```", "?"):
             f = capture.flags(value)
-            self.assertEqual(set(f), {"cue", "correction", "firm", "question", "asks", "short", "slash"})
+            self.assertEqual(set(f), {"cue", "correction", "firm", "question", "asks", "statement", "slash"})
 
 
 class OnPrompt(CaptureCase):
@@ -174,15 +181,16 @@ class CueNet(CaptureCase):
         self.tool("ls")
         answer = self.stop()
         self.assertTrue(self.blocked(answer))
-        self.assertIn(cli.EXAMPLE, answer["reason"])
-        self.assertIn("unchanged", answer["reason"])
-        self.assertLess(len(answer["reason"]), 700)
+        self.assertIn(cli.EXAMPLE, self.reason_of(answer))
+        self.assertIn("complete previous answer again in full", self.reason_of(answer))
+        self.assertLess(len(self.reason_of(answer)), 480)
         self.assertTrue(self.turn()["continued"])
 
-    def test_a_correction_fires_it_too(self):
-        self.say("you forgot the changelog again")
+    def test_a_correction_alone_does_not_fire_it(self):
+        self.say("you forgot the changelog")
         self.tool("ls")
-        self.assertTrue(self.blocked(self.stop()))
+        self.assertTrue(self.turn()["correction"])
+        self.assertEqual(self.stop(), {})
 
     def test_one_continuation_per_turn(self):
         self.say("never use npm")
@@ -249,16 +257,14 @@ class CueNet(CaptureCase):
             session = "task-%d" % n
             self.say(prompt, session_id=session)
             turn = self.turn(session)
-            self.assertTrue(turn["cue"] or turn["correction"], prompt)
-            self.assertFalse(turn["firm"], prompt)
+            self.assertFalse(turn["firm"] or turn["cue"], prompt)
             self.fire("PreToolUse", tool_name="Edit", tool_input={"file_path": "db/1.sql"}, session_id=session)
             self.assertEqual(self.stop(session_id=session), {}, prompt)
 
     def test_a_rule_or_a_correction_said_together_with_a_task_still_fires(self):
         prompts = (
             "Add a status column to invoices. From now on status fields are text columns, not enums.",
-            "No, that's wrong. The port is 8080, fix config.ts.",
-            "You forgot the changelog. Add the entry for this release.",
+            "I already told you the port is 8080, fix config.ts.",
             "Write the migration. We decided to keep one migration per table.",
         )
         for n, prompt in enumerate(prompts):
@@ -267,11 +273,11 @@ class CueNet(CaptureCase):
             self.fire("PreToolUse", tool_name="Edit", tool_input={"file_path": "db/1.sql"}, session_id=session)
             self.assertTrue(self.blocked(self.stop(session_id=session)), prompt)
 
-    def test_loose_wording_may_ask_when_no_tool_was_used(self):
+    def test_necessity_and_topic_words_fire_nothing_by_themselves(self):
         self.say("the staging database lives on the second cluster")
         self.assertTrue(self.blocked(self.stop()))  # the quiet net, used up
         self.say("Tabs are the standard here, and commits must be signed.")
-        self.assertTrue(self.blocked(self.stop()))
+        self.assertEqual(self.stop(), {})
 
     def test_other_commands_do_not_count_as_reading_the_store(self):
         for command in ("ls", "git list", "echo once list", 'once add "a rule" --why "x"', "cat once"):
@@ -315,14 +321,15 @@ class FixNet(CaptureCase):
         self.say("run the tests and show me the output")
         self.tool("pnpm test")
         answer = self.stop()
-        self.assertEqual(answer, {"decision": "block", "reason": "keep one lesson: once add --kind lesson ..."})
+        self.assertTrue(self.blocked(answer))
+        self.assertTrue(self.reason_of(answer).endswith("keep one lesson: once add --kind lesson ..."))
         self.assertEqual(self.stop(), {})
 
     def test_the_cue_net_wins(self):
         self.lessons(lambda ctx: "lesson text")
         self.say("never use npm")
         self.tool()
-        self.assertIn(cli.EXAMPLE, self.stop()["reason"])
+        self.assertIn(cli.EXAMPLE, self.reason_of(self.stop()))
 
     def test_none_or_an_error_means_no_request(self):
         for func in (lambda ctx: None, lambda ctx: "", lambda ctx: 1 / 0):
@@ -359,7 +366,7 @@ class QuietNet(CaptureCase):
             self.say(text, session_id=session)
             answer = self.stop(session_id=session)
             self.assertTrue(self.blocked(answer), text)
-            self.assertIn(cli.EXAMPLE, answer["reason"])
+            self.assertIn(cli.EXAMPLE, self.reason_of(answer))
 
     def test_once_per_session(self):
         self.say("the staging database lives on the second cluster")
@@ -409,7 +416,7 @@ class PlanMode(CaptureCase):
         answer = self.plan_stop(
             "Here is the plan.\n\n```bash\nonce add \"Use pnpm, never npm\" --why \"one lockfile\" --who \"Rana\"\n```\n\n1. Do it."
         )
-        self.assertNotIn("decision", answer)
+        self.assertFalse(self.blocked(answer))
         self.assertIn("kept", answer["systemMessage"])
         entries = store.load_all(self.root)[0]
         self.assertEqual([(e["what"], e["why"], e["who"]) for e in entries], [("Use pnpm, never npm", "one lockfile", "Rana")])

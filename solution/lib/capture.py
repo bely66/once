@@ -1,11 +1,24 @@
 """Capture: the flags of the person's message, and the stop net.
 
 Code never makes a rule from a word. The flags set here decide one thing
-only: whether the stop net may ASK the model, once, whether something the
-person said was missed. The model makes the call.
+only: whether the stop net may ASK the model whether something the person
+said was missed. The model makes the call.
 
-    on_prompt   sets the turn flags cue, correction, question (and firm, asks, short, slash)
+    on_prompt   sets the turn flags cue, correction, question (and firm, asks, statement, slash)
     on_stop     the stop net; in plan mode it runs the `once add` lines of the answer instead
+
+The stop net costs a whole extra answer each time it fires, so it fires
+only on a real sign that the person DEFINED A RULE, and at most MAX_FIRINGS
+times in a session:
+
+    cue net     the message has wording that reaches past this task (`firm`)
+    fix net     the lessons track asks for one lesson
+    quiet net   no word is looked at: the turn had no tool call, the message is a statement and not
+                a question, and Claude only acknowledged it. Once per session.
+
+A request for work ("run the tests again") and a correction of the work just
+done ("actually rename it to utils", "no, use the other file") are changes
+to this task, not rules: neither fires anything by itself.
 
 The prompt is never stored: only flags.
 """
@@ -19,59 +32,52 @@ import state
 MAX_TEXT = 20000
 MAX_LINE = 2000      # characters of one `once add` line in a plan. An entry holds 600: longer is a paste
 PLAN_SECONDS = 1.5   # the plan lines share the Stop event's time with everything else
+MAX_FIRINGS = 2      # stop-net firings in one session, all nets together
+STATEMENT_WORDS = 6  # a message with fewer words is too short to be a rule said in passing...
+STATEMENT_WIDE = 10  # ...unless it is in a script written without spaces (Chinese, Japanese, Korean)
+BRIEF_ANSWER = 600   # UTF-16 units. A longer answer is work that was asked for, not an acknowledgement
 
-# Wording of a rule or a decision. Never complete: a hit only allows ONE question to the model at
-# the end of the turn. These lists decide nothing else: no entry is made, no text is kept and
-# nothing is delivered or blocked because of a word here. A message in a language or a wording
-# that is not listed sets no flag and is covered by the quiet net, which looks at no word at all
-# (see _stop). Matched on text without accents or vowel marks.
+# Wording that reaches past the task at hand. Never complete: a hit only allows a question to the
+# model at the end of the turn. The list decides nothing else: no entry is made, no text is kept
+# and nothing is delivered or blocked because of a word here. A message in a language or a
+# wording that is not listed sets no flag and is covered by the quiet net, which looks at no word
+# at all (see _stop). Matched on text without accents or vowel marks.
 #
-# Two kinds of wording, told apart by what they say, not by example:
-#   firm   the wording itself reaches past this task: a span of time or of occasions (always, from
-#          now on, until), a prohibition, a preference between two ways, an agreement between
-#          people, or a complaint about what was just done. It may ask even after a turn of work.
-#   loose  necessity, attention and topic nouns (must, make sure, required, standard, policy).
-#          A request for work in this one task uses them as often as a rule does ("the field has
-#          three values: standard, ..."), so they may ask only in a turn where no tool was used.
+# What belongs here is told by what the wording says, not by example: a span of time or of
+# occasions (always, from now on, until), a group that does something as a habit (we use, nobody
+# deploys), a preference, an agreement between people, a ban, or the complaint that something had
+# to be said twice. What does not belong: necessity and attention (must, make sure, don't), topic
+# nouns (standard, policy) and words of correction (no, wrong, actually, instead): a request for
+# work in this one task uses those as often as a rule does.
 _FIRM = [
-    r"\b(?:always|never|mustn'?t|don'?t ever|do not ever|shouldn'?t|should (?:always|never))\b",
-    r"\b(?:we|they|everyone|everybody|nobody|no one|the team) (?:should|will|won'?t|prefer|use|always|never|only|agreed|decided)\b",
-    r"\b(?:you (?:always|never)|i (?:prefer|decided|always|never))\b",
-    r"\bwe'?re (?:going|using|moving|switching|keeping)\b",
-    r"\blet'?s (?:use|go|keep|stick|not|never|always|switch|move|avoid|stop|drop|skip)\b",
+    r"\b(?:always|never)\b",
+    r"\b(?:we|they|everyone|everybody|nobody|no one|the team) (?:always|never|only|prefer|use|agreed|decided)\b",
+    r"\bi (?:prefer|decided)\b",
+    r"\bwe'?re (?:using|switching|keeping)\b",
     r"\b(?:from now on|going forward|from here on|in (?:the )?future|next time|every ?time|each time|any ?time|whenever)\b",
-    r"\b(?:prefer(?:s|red|ably)?|instead of|rather than|stick (?:to|with)|switch(?:ed|ing)? to|go(?:ing)? with)\b",
+    r"\b(?:prefer(?:s|red)?|stick (?:to|with))\b",
     r"\b(?:decid(?:e|ed|ing)|decision|agreed?)\b",
-    r"\b(?:until|for now|as long as|no more|no longer|any ?more|stop (?:using|doing))\b",
-    r"\b(?:not allowed|forbidden|banned|prohibited|deprecated|off[- ]limits|freeze|frozen)\b",
+    r"\b(?:until|for now|as long as|no longer|any ?more|stop (?:using|doing))\b",
+    r"\b(?:not allowed|forbidden|banned|prohibited|off[- ]limits)\b",
+    r"\b(?:i (?:already |just )?(?:said|told you)|not again|you keep|how many times)\b",
     # Arabic
-    r"(?:دائما|ابدا|ممنوع|قررنا|اتفقنا|بدلا|من الان)", r"(?:^|\s)لا\s+ت\w+",
+    r"(?:دائما|ابدا|ممنوع|قررنا|اتفقنا|من الان)", r"(?:^|\s)لا\s+ت\w+",
     # Spanish, Portuguese, French, German
-    r"\b(?:siempre|nunca|jamas|a partir de ahora|de ahora en adelante|decidimos|acordamos|en vez de|prohibido)\b",
-    r"\b(?:sempre|a partir de agora|em vez de|proibido)\b",
-    r"\b(?:toujours|jamais|desormais|dorenavant|a partir de maintenant|on a decide|au lieu de|interdit)\b",
-    r"\b(?:immer|nie|niemals|ab jetzt|ab sofort|entschieden|stattdessen|verboten|nicht mehr)\b",
+    r"\b(?:siempre|nunca|jamas|a partir de ahora|de ahora en adelante|decidimos|acordamos|prohibido)\b",
+    r"\b(?:sempre|a partir de agora|proibido)\b",
+    r"\b(?:toujours|jamais|desormais|dorenavant|a partir de maintenant|on a decide|interdit)\b",
+    r"\b(?:immer|nie|niemals|ab jetzt|ab sofort|entschieden|verboten|nicht mehr)\b",
     # Chinese, Japanese (no word breaks)
     r"(?:总是|永远|不要|禁止|以后|决定|必ず|今後|決定|しないで)",
-    # A complaint about what was just done.
-    r"^\W*(?:no|nope|nah|wrong|لا|non|nein|nao)\b",
+]
+# Words of correction. They set the `correction` flag, which other code may read as a fact about
+# the message. The flag alone never fires the stop net.
+_CORRECTION = [
+    r"^\W*(?:no|nope|nah|wrong|wait|stop|hey|لا|non|nein|nao)\b",
     r"\b(?:that'?s (?:not|wrong)|not what i|i (?:said|told|asked|meant|already)|not like that|supposed to|not again)\b",
     r"\byou (?:forgot|missed|ignored|broke|shouldn'?t have|should have|didn'?t|did not|keep|were supposed)\b",
-]
-_LOOSE = [
-    r"\b(?:must|don'?t|do not|doesn'?t|should|have to|has to|required?|mandatory|unless|instead)\b",
-    r"\b(?:only (?:use|ever|when|if|on|in)|mov(?:e|ed|ing) to)\b",
-    r"\b(?:make sure|be sure|remember|keep in mind|note that|fyi|by the way|btw)\b",
-    r"\b(?:rule|convention|policy|standard|guideline)s?\b",
-    r"(?:يجب|لازم|تذكر|استخدم|必须)",
-    r"\b(?:hay que|recuerda|lembre|il faut|muss|mussen)\b",
-]
-_LOOSE_CORRECTION = [
-    r"^\W*(?:wait|stop|hey)\b",
     r"\b(?:wrong|incorrect|mistake|revert|undo|actually|why did you)\b",
 ]
-# Which firm patterns are complaints (the last three): they set `correction`, the others `cue`.
-_FIRM_CORRECTIONS = 3
 
 
 def _unmarked(text):
@@ -85,13 +91,12 @@ def _compiled(patterns):
     return [re.compile(_unmarked(p)) for p in patterns]
 
 
-_FIRM_CUE_RX = _compiled(_FIRM[:-_FIRM_CORRECTIONS])
-_FIRM_CORRECTION_RX = _compiled(_FIRM[-_FIRM_CORRECTIONS:])
-_LOOSE_CUE_RX = _compiled(_LOOSE)
-_LOOSE_CORRECTION_RX = _compiled(_LOOSE_CORRECTION)
+_FIRM_RX = _compiled(_FIRM)
+_CORRECTION_RX = _compiled(_CORRECTION)
 _QUESTION_MARKS = ("?", "؟", "？")
 _SLASH = re.compile(r"/[A-Za-z][\w:.-]*(?:\s|$)")
 _SENTENCE_END = re.compile(r"(?<=[.!?؟？。！…])\s+|\n+")
+_CLOSERS = " \t\r\n\"'”’)]»*_`"
 
 
 def _plain(text):
@@ -108,7 +113,7 @@ def _sentences(text):
 
 
 def _is_question(chunk):
-    return chunk.rstrip(" \t\"'”’)]»*_`").endswith(_QUESTION_MARKS)
+    return chunk.rstrip(_CLOSERS).endswith(_QUESTION_MARKS)
 
 
 def only_questions(text):
@@ -122,24 +127,36 @@ def any_question(text):
     return any(_is_question(c) for c in _sentences(text))
 
 
+def is_statement(text):
+    """Long enough to hold a rule said in passing: a subject, what holds for it, and often a reason.
+
+    A count, not a word list, so it is the same in every language. It cannot tell a long request
+    from a long statement: the quiet net also needs Claude's answer to be a short acknowledgement.
+    """
+    text = str(text or "")
+    if len(re.findall(r"\w+", text)) >= STATEMENT_WORDS:
+        return True
+    return sum(1 for ch in text if unicodedata.east_asian_width(ch) in ("W", "F") and ch.isalnum()) >= STATEMENT_WIDE
+
+
 def flags(prompt):
     """The turn flags for one message of the person. Facts about its wording, nothing more."""
     text = _own_words(prompt)
     plain = _plain(text)
-    words = re.findall(r"\w+", plain)
-    ascii_only = all(ord(ch) < 128 for ch in plain)
-    firm_cue = any(rx.search(plain) for rx in _FIRM_CUE_RX)
-    firm_correction = any(rx.search(plain) for rx in _FIRM_CORRECTION_RX)
+    # A question that holds decision wording ("who decided that?") is still a question: only the
+    # sentences that are not questions are looked at.
+    said = [_plain(c) for c in _sentences(text) if not _is_question(c)]
+    firm = any(rx.search(chunk) for chunk in said for rx in _FIRM_RX)
     return {
-        "cue": firm_cue or any(rx.search(plain) for rx in _LOOSE_CUE_RX),
-        "correction": firm_correction or any(rx.search(plain) for rx in _LOOSE_CORRECTION_RX),
-        # The wording itself reaches past this task. Only this may ask after a turn of work.
-        "firm": firm_cue or firm_correction,
+        # Wording that reaches past this task. The only wording that may fire the stop net.
+        "cue": firm,
+        "firm": firm,
+        # Words of correction. A fact for other code: it never fires the stop net by itself.
+        "correction": any(rx.search(plain) for rx in _CORRECTION_RX),
         # At least one question in it. With `read_store`: the store was read to answer it.
         "asks": any_question(text),
         "question": only_questions(text),
-        # Too short to hold a rule ("ok", "thanks", "go ahead"). Without spaces (Chinese, Japanese) length decides.
-        "short": len(words) < 3 and (len(plain) < 12 if ascii_only else len(plain) < 4),
+        "statement": is_statement(" ".join(c for c in _sentences(text) if not _is_question(c))),
         # A slash command ("/review", "/plugin:cmd args"), not a path the message happens to start with.
         "slash": bool(_SLASH.match(str(prompt or "").lstrip())),
     }
@@ -174,16 +191,21 @@ def on_prompt(ctx):
 
 # --- the stop net -------------------------------------------------------------------------------
 
-def _ask():
+# The reply to a Stop block replaces the first answer (in a one-shot run it is the only output),
+# so the first thing the text asks for is the whole answer again. The person sees this text too,
+# under a heading the host words as a problem: it is short and says it is not an error.
+REPEAT = (
+    "Memory check by once, not an error: give your complete previous answer again in full "
+    "(same content, not a summary, not a reference to it)."
+)
+
+
+def ask_text():
+    """One line: the person sees all of it."""
     import cli
     return (
-        "once: nothing was recorded in this turn. Look at the person's last message, their own words only, "
-        "not a file or a command's output: did it state a rule, a decision or a correction that should hold "
-        "in later sessions?\n"
-        "- If yes, run this now, then give your previous answer again, unchanged:\n"
-        "  %s\n"
-        "- If nothing is worth keeping, repeat your previous answer unchanged and add nothing about this check."
-        % cli.EXAMPLE
+        "%s If the person's last message itself stated a rule, decision or correction for later sessions, "
+        "first run: %s Do not mention this check." % (REPEAT, cli.EXAMPLE)
     )
 
 
@@ -192,10 +214,20 @@ def _fix_request(ctx):
         import lessons
         func = getattr(lessons, "stop_request", None)
         text = func(ctx) if func else None
-        return str(text) if text else None
+        return "%s Before that: %s" % (REPEAT, str(text).strip()) if text else None
     except Exception as err:
         _pass_timeout(err)
         return None
+
+
+def _acknowledged(ctx):
+    """Claude's answer was a short acknowledgement: not produced work, and not a question back."""
+    answer = ctx.data.get("last_assistant_message")
+    if not isinstance(answer, str) or not answer.strip():
+        return False  # not known: do nothing
+    if len(answer.encode("utf-16-le")) // 2 > BRIEF_ANSWER:
+        return False
+    return not _is_question(answer)
 
 
 def on_stop(ctx):
@@ -221,26 +253,29 @@ def _stop(ctx):
         return None  # a turn record that cannot be trusted
     if turn.get("continued") or turn.get("slash"):
         return None
+    fired = ctx.st.get("net_fired", 0)
+    if not isinstance(fired, int) or isinstance(fired, bool) or fired >= MAX_FIRINGS:
+        return None
     if state.capture_since(ctx.root, turn["at"]):
         return None
     reason = None
     worked = int(turn.get("tools") or 0) > 0
-    # After a turn of work only firm wording may ask: a request for this one task is not a rule.
-    said = turn.get("firm") or ((turn.get("cue") or turn.get("correction")) and not worked)
+    question = turn.get("question")
     # The model often runs `once list` by itself. That hides a net only when the person asked something.
     answered = turn.get("read_store") and turn.get("asks")
-    if said and not turn.get("question") and not answered and not turn.get("strike"):
-        reason = _ask()
+    if turn.get("firm") and not question and not answered and not turn.get("strike"):
+        reason = ask_text()
     if reason is None:
         reason = _fix_request(ctx)
     if reason is None:
-        quiet = not worked and not turn.get("question") and not turn.get("short")
-        if quiet and not ctx.st.get("quiet_fired"):
+        quiet = not worked and not question and turn.get("statement") and not ctx.st.get("quiet_fired")
+        if quiet and _acknowledged(ctx):
             ctx.st.set("quiet_fired", True)
-            reason = _ask()
+            reason = ask_text()
     if reason is None:
         return None
     turn["continued"] = True
+    ctx.st.set("net_fired", fired + 1)
     return {"block": reason}
 
 
@@ -285,6 +320,15 @@ def _runnable(line):
     return True
 
 
+def _note_own(ctx, line):
+    """Tell delivery that this session wrote the entry, so it is not brought back to its writer."""
+    try:
+        import deliver
+        deliver.note_own(ctx, line)
+    except Exception as err:
+        _pass_timeout(err)
+
+
 def _plan(ctx):
     """Plan mode: Claude cannot run commands, so run the `once add` lines of its answer. Never blocks."""
     import cli
@@ -299,6 +343,7 @@ def _plan(ctx):
             break  # a line that was not run is not marked as seen: the next Stop takes it
         if not _runnable(line) or not ctx.st.add("plan_lines", state.h(line)):
             continue
+        _note_own(ctx, line)
         code, text = cli.run_line(line, ctx.root)
         first = (str(text).splitlines() or [""])[0]
         first = secretscan.redact(first, ctx.root)[0] or ""

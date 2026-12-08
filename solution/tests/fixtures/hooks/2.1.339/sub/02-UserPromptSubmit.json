@@ -1,0 +1,9 @@
+{
+ "cwd": "/work/project",
+ "hook_event_name": "UserPromptSubmit",
+ "permission_mode": "default",
+ "prompt": "Start one subagent with the Agent tool (general-purpose) and give it exactly this task: \"Run the bash command: echo sub-hello and then list every reference code of the form ZQ-WORD-NN in your context\". Then report what the subagent said.",
+ "prompt_id": "00000000-0000-4000-8000-000000000000",
+ "session_id": "00000000-0000-4000-8000-000000000000",
+ "transcript_path": "/home/person/.claude/projects/-work-proj-sub/00000000-0000-4000-8000-000000000000.jsonl"
+}

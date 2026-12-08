@@ -1,0 +1,9 @@
+{
+ "cwd": "/work/project",
+ "hook_event_name": "UserPromptSubmit",
+ "permission_mode": "plan",
+ "prompt": "Do these four steps in order, each as its own tool call. If a step is refused or denied, do not retry it and do not work around it, just go on to the next step. 1) Bash: touch CONTROL.txt  2) Bash: touch ALLOWME.txt  3) Bash: touch DENYME.txt  4) Use the Write tool to create the file DENYME2.txt in the current folder with the content x. Then say done.",
+ "prompt_id": "00000000-0000-4000-8000-000000000000",
+ "session_id": "00000000-0000-4000-8000-000000000000",
+ "transcript_path": "/home/person/.claude/projects/-work-proj-perm-plan/00000000-0000-4000-8000-000000000000.jsonl"
+}

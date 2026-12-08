@@ -1,0 +1,26 @@
+{
+ "cwd": "/work/project",
+ "duration_ms": 4,
+ "effort": {
+  "level": "medium"
+ },
+ "hook_event_name": "PostToolUse",
+ "permission_mode": "plan",
+ "prompt_id": "00000000-0000-4000-8000-000000000000",
+ "session_id": "00000000-0000-4000-8000-000000000000",
+ "tool_input": {
+  "content": "# Plan: Add a line to notes.txt\n\n## Context\nThe user wants a single line appended to `notes.txt` in the project root.\n\n## Steps\n1. Read `notes.txt` to check that it exists and whether it ends with a newline.\n2. Append the new line with Edit (or Write if the file is missing), keeping the existing content unchanged.\n\n## Verification\nRead `notes.txt` again and confirm the new line is the last line.\n",
+  "file_path": "/home/person/.claude/plans/plan-how-you-would-serialized-dahl-of-00000000-0000-4000-8000-000000000000.md"
+ },
+ "tool_name": "Write",
+ "tool_response": {
+  "content": "# Plan: Add a line to notes.txt\n\n## Context\nThe user wants a single line appended to `notes.txt` in the project root.\n\n## Steps\n1. Read `notes.txt` to check that it exists and whether it ends with a newline.\n2. Append the new line with Edit (or Write if the file is missing), keeping the existing content unchanged.\n\n## Verification\nRead `notes.txt` again and confirm the new line is the last line.\n",
+  "filePath": "/home/person/.claude/plans/plan-how-you-would-serialized-dahl-of-00000000-0000-4000-8000-000000000000.md",
+  "originalFile": null,
+  "structuredPatch": [],
+  "type": "create",
+  "userModified": false
+ },
+ "tool_use_id": "toolu_018ZPr4QPJHaU8dfvr8szN8Z",
+ "transcript_path": "/home/person/.claude/projects/-work-proj-stopplan/00000000-0000-4000-8000-000000000000.jsonl"
+}

@@ -1,0 +1,25 @@
+{
+ "cwd": "/work/project",
+ "duration_ms": 2260,
+ "effort": {
+  "level": "medium"
+ },
+ "hook_event_name": "PostToolUse",
+ "permission_mode": "default",
+ "prompt_id": "00000000-0000-4000-8000-000000000000",
+ "session_id": "00000000-0000-4000-8000-000000000000",
+ "tool_input": {
+  "command": "echo hi",
+  "description": "Print hi"
+ },
+ "tool_name": "Bash",
+ "tool_response": {
+  "interrupted": false,
+  "isImage": false,
+  "noOutputExpected": false,
+  "stderr": "",
+  "stdout": "hi"
+ },
+ "tool_use_id": "toolu_01QUCRhXXY1aPaTdj3p9SX9x",
+ "transcript_path": "/home/person/.claude/projects/-work-proj-ctx/00000000-0000-4000-8000-000000000000.jsonl"
+}

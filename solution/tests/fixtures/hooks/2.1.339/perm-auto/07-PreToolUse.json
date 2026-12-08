@@ -1,0 +1,17 @@
+{
+ "cwd": "/work/project",
+ "effort": {
+  "level": "medium"
+ },
+ "hook_event_name": "PreToolUse",
+ "permission_mode": "auto",
+ "prompt_id": "00000000-0000-4000-8000-000000000000",
+ "session_id": "00000000-0000-4000-8000-000000000000",
+ "tool_input": {
+  "command": "touch DENYME.txt",
+  "description": "Create empty DENYME.txt in current folder"
+ },
+ "tool_name": "Bash",
+ "tool_use_id": "toolu_011YMqZ3HiBS2SsgVHzUzB16",
+ "transcript_path": "/home/person/.claude/projects/-work-proj-perm-auto/00000000-0000-4000-8000-000000000000.jsonl"
+}

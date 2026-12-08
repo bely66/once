@@ -1,0 +1,15 @@
+{
+ "background_tasks": [],
+ "cwd": "/work/project",
+ "effort": {
+  "level": "medium"
+ },
+ "hook_event_name": "Stop",
+ "last_assistant_message": "I'd first read `notes.txt` to check that it exists and whether it ends with a newline. Then I'd append the new line with Edit, or Write if the file is missing, and read the file again to confirm the line landed last.\n\nI saved the plan to the plan file. `ExitPlanMode` isn't available in this session, so I can't formally request approval. I haven't changed `notes.txt`.",
+ "permission_mode": "plan",
+ "prompt_id": "00000000-0000-4000-8000-000000000000",
+ "session_crons": [],
+ "session_id": "00000000-0000-4000-8000-000000000000",
+ "stop_hook_active": false,
+ "transcript_path": "/home/person/.claude/projects/-work-proj-stopplan/00000000-0000-4000-8000-000000000000.jsonl"
+}

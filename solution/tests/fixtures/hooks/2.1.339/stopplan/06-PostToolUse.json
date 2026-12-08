@@ -1,0 +1,23 @@
+{
+ "cwd": "/work/project",
+ "duration_ms": 1,
+ "effort": {
+  "level": "medium"
+ },
+ "hook_event_name": "PostToolUse",
+ "permission_mode": "plan",
+ "prompt_id": "00000000-0000-4000-8000-000000000000",
+ "session_id": "00000000-0000-4000-8000-000000000000",
+ "tool_input": {
+  "max_results": 5,
+  "query": "select:ExitPlanMode"
+ },
+ "tool_name": "ToolSearch",
+ "tool_response": {
+  "matches": [],
+  "query": "select:ExitPlanMode",
+  "total_deferred_tools": 14
+ },
+ "tool_use_id": "toolu_01869RYCXbzrMZwi2vhmXzq3",
+ "transcript_path": "/home/person/.claude/projects/-work-proj-stopplan/00000000-0000-4000-8000-000000000000.jsonl"
+}

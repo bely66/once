@@ -20,6 +20,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import approval  # noqa: E402
 import facts  # noqa: E402
 import secretscan  # noqa: E402
 import state  # noqa: E402
@@ -35,6 +36,8 @@ TRACK_COMMANDS = {
     "override": ("gate", "cli_override"),
     "unblock": ("gate", "cli_unblock"),
 }
+
+LESSON_WHO = "observed in session"  # a lesson nobody said: the default --who for --kind lesson
 
 EXAMPLE = 'once add "<the rule or decision, one sentence>" --why "<the reason as said, or: not stated>"'
 
@@ -74,6 +77,53 @@ def describe(entry):
     return "%s: %s | why: %s | %s" % (entry["id"], _short(entry["what"]), _short(entry["why"], 90), "; ".join(bits))
 
 
+def _safe(text, root, limit=60):
+    """A value given on the command line, fit to repeat in an answer: masked and short."""
+    return _short(secretscan.redact(str(text or ""), root)[0], limit)
+
+
+SECRET_LINE = (
+    "%s looks like a secret value, and a secret is never kept. Write the name of the variable "
+    "instead of the value. If it is not a secret, run the same command with --not-secret"
+)
+
+
+def _refuse_suspects(root, *texts):
+    """Refuse when any of the texts holds a value that may be a password. Each text is checked on its own."""
+    for text in texts:
+        if not text:
+            continue
+        odd = secretscan.suspects(str(text), root)
+        if odd:
+            raise Refused(SECRET_LINE % odd[0])
+
+
+def _no_glob(text):
+    """A glob or a `kind:value` end condition without its pattern characters, which are not part of a value."""
+    return re.sub(r"[*?\[\]{}!]", "", str(text or ""))
+
+
+def _task_word(word):
+    """A task is a kind of work, in plain words: commit, migration, db-migration, e2e."""
+    if not word or len(word) > 40:
+        return False
+    for part in word.replace("_", "-").split("-"):
+        if part.isalpha():
+            continue
+        # A short abbreviation with digits inside it: e2e, k8s, i18n.
+        if 3 <= len(part) <= 5 and part.isalnum() and part[0].isalpha() and part[-1].isalpha():
+            continue
+        return False
+    return True
+
+
+# The one place where a word decides anything, and it decides only which QUESTION the command
+# asks, never what is stored: a `said:` end condition that holds the word branch or tag, or a
+# YYYY-MM-DD date, names something code could check. The command asks once which form is meant.
+# With --until-said the text is kept exactly as written.
+_CHECKABLE = re.compile(r"(?<![A-Za-z0-9_-])(?:branch|tag)(?![A-Za-z0-9_-])|(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)", re.IGNORECASE)
+
+
 # --- add ---------------------------------------------------------------------------------
 
 def _add_parser():
@@ -90,6 +140,7 @@ def _add_parser():
     p.add_argument("--paths", "--path", action="append", default=[])
     p.add_argument("--task", "--tasks", action="append", default=[])
     p.add_argument("--until", default="")
+    p.add_argument("--until-said", action="store_true")
     p.add_argument("--replaces", "--replace", default="")
     p.add_argument("--keep-both", action="store_true")
     p.add_argument("--not-secret", action="store_true")
@@ -103,17 +154,19 @@ def cmd_add(args, root):
         raise Refused("nothing to keep. Example: %s" % EXAMPLE)
 
     # 1. Secrets first, before anything is built from the text.
+    #    Every free text is checked, not only the main one.
     if not a.not_secret:
-        odd = secretscan.suspects(" ".join([what, a.why]), root)
-        if odd:
-            raise Refused(
-                "%s looks like a secret value, and a secret is never kept. Write the name of the variable "
-                "instead of the value. If it is not a secret, run the same command with --not-secret" % odd[0]
-            )
+        _refuse_suspects(root, " ".join([what, a.why]), a.who, a.scope, a.source, *[_no_glob(v) for v in [a.until] + a.paths])
 
     kind = a.kind.strip().lower()
     if kind not in store.KINDS:
         raise Refused("--kind is one of: %s" % ", ".join(store.KINDS))
+    tasks = [t.lower() for t in _split(a.task)]
+    if not all(_task_word(t) for t in tasks):
+        raise Refused(
+            "--task takes plain words for a kind of work, for example: --task commit or --task db-migration. "
+            "Put anything else in the text itself"
+        )
     role = "third-party" if a.pasted else a.role.strip().lower()
     if role not in store.ROLES:
         raise Refused("--role is one of: %s (use third-party for text pasted from someone else)" % ", ".join(store.ROLES))
@@ -121,20 +174,26 @@ def cmd_add(args, root):
     if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", when):
         raise Refused("--when needs a date as YYYY-MM-DD. Today is %s" % facts.today())
     until_kind, until_value = store.parse_until(a.until)
+    if until_kind == "said" and not a.until_said and _CHECKABLE.search(until_value):
+        raise Refused(
+            "a said: condition never ends by itself, and this one names a branch, a tag or a date, which once can "
+            "check. Use --until branch:<name> (ends when it is merged), --until tag:<name> or --until date:<YYYY-MM-DD>: "
+            "they work before the branch or tag exists. If only the person can tell when it ends, run the same "
+            "command with --until-said added and it is kept as written"
+        )
 
     # 2. Paths: relative to the project root. A full path is converted.
     paths = []
     for raw in _split(a.paths):
         rel = facts.relpath(root, raw, cwd=os.getcwd())
         if rel is None:
-            raise Refused("the path %s is outside this project. Give a path inside it" % _short(raw, 60))
+            raise Refused("the path %s is outside this project. Give a path inside it" % _safe(raw, root))
         paths.append(rel)
     if until_kind == "gone":
         rel = facts.relpath(root, until_value, cwd=os.getcwd())
         if rel is None:
             raise Refused("the path in --until gone: is outside this project")
         until_value = rel
-    tasks = [t.lower() for t in _split(a.task)]
 
     scope = a.scope.strip()
     if not scope:
@@ -149,7 +208,7 @@ def cmd_add(args, root):
         kind=kind,
         what=what,
         why=a.why.strip() or "not stated",
-        who=a.who.strip() or facts.person(root),
+        who=a.who.strip() or (LESSON_WHO if kind == "lesson" else facts.person(root)),
         when=when,
         source=("pasted message" if role == "third-party" and a.source.strip() == "session" else a.source.strip() or "session"),
         role=role,
@@ -158,6 +217,8 @@ def cmd_add(args, root):
         task=tasks,
         until=("%s:%s" % (until_kind, until_value)) if until_kind else "",
     )
+    if kind == "lesson" and not a.who.strip():
+        entry["history"] = ["%s added, %s" % (facts.today(), LESSON_WHO)]
     findings = store.clean(entry, root)
 
     # 3. Duplicates and reversals, on the cleaned text.
@@ -175,11 +236,19 @@ def cmd_add(args, root):
                 "--replaces %s. If both hold, run it with --keep-both" % (c["id"], _short(c["what"], 80), c["id"])
             )
 
+    # 4. A block is replaced only with the person's approval. Checked before anything is written.
+    approved_by = ""
+    if old and old.get("state") == "blocking":
+        approved_by = approval.require(root, "replace", old)
+
     if old:
         entry["replaces"] = old["id"]
     store.add(root, entry)
     if old:
-        store.end(root, old, "by %s" % entry["id"], state="replaced")
+        reason = "by %s" % entry["id"]
+        if approved_by:
+            reason += ", approved by %s" % approved_by
+        store.end(root, old, reason, state="replaced")
     state.mark_capture(root)
 
     line = "kept %s" % describe(entry)
@@ -216,27 +285,44 @@ def _end_parser(prog):
     p = _Parser(prog=prog, add_help=False)
     p.add_argument("id", nargs="?", default="")
     p.add_argument("--why", default="")
+    p.add_argument("--not-secret", action="store_true")
     return p
 
 
-def cmd_end(args, root):
-    a = _end_parser("once end").parse_args(args)
+def _end(args, root, prog):
+    """The shared start of end and forget: the entry, the reason, and the person's approval for a block."""
+    a = _end_parser(prog).parse_args(args)
     if not a.id:
-        raise Refused('which entry? Run: once list, then: once end <id> --why "<what happened>"')
+        return a, None, ""
+    if not a.not_secret:
+        _refuse_suspects(root, a.why)
     entry = store.find(root, a.id)
+    return a, entry, a.why.strip()
+
+
+def _approved(root, action, entry, reason):
+    """The reason for the history line. For a block it needs, and names, the person's approval."""
+    if entry.get("state") == "blocking":
+        reason = "%s, approved by %s" % (reason, approval.require(root, action, entry))
+    return reason
+
+
+def cmd_end(args, root):
+    a, entry, why = _end(args, root, "once end")
+    if entry is None:
+        raise Refused('which entry? Run: once list, then: once end <id> --why "<what happened>"')
     if not store.is_active(entry):
         return 0, "%s is already %s" % (entry["id"], entry["state"])
-    store.end(root, entry, a.why.strip() or "the person said it no longer applies")
+    store.end(root, entry, _approved(root, "end", entry, why or "the person said it no longer applies"))
     state.mark_capture(root)
     return 0, "ended %s: %s" % (entry["id"], _short(entry["what"]))
 
 
 def cmd_forget(args, root):
-    a = _end_parser("once forget").parse_args(args)
-    if not a.id:
+    a, entry, why = _end(args, root, "once forget")
+    if entry is None:
         raise Refused("which entry? Run: once list, then: once forget <id>")
-    entry = store.find(root, a.id)
-    store.end(root, entry, a.why.strip() or "the person asked to forget it", state="forgotten")
+    store.end(root, entry, _approved(root, "forget", entry, why or "the person asked to forget it"), state="forgotten")
     state.mark_capture(root)
     return 0, "forgotten %s. It will not be brought up again" % entry["id"]
 
@@ -245,6 +331,7 @@ def cmd_help(args, root):
     return 0, (
         "once add \"<text>\" --why \"<reason>\" [--who <name>] [--when <YYYY-MM-DD it was agreed>] [--kind decision|rule|lesson] [--paths <glob>] "
         "[--task <word>] [--until branch:<name>|tag:<name>|date:<YYYY-MM-DD>|gone:<path>|said:<text>] "
+        "(branch: and tag: work before the branch or tag exists; said: only when just the person can tell) "
         "[--pasted] [--replaces <id>]\n"
         "once list [--all] | once show <id> | once end <id> --why \"...\" | once forget <id>\n"
         "once strike <id> [--paths <glob>] [--cmds \"<command>\"] [--allowed \"<what to do instead>\"] "
@@ -284,7 +371,7 @@ def run(argv, root):
             except (ImportError, AttributeError):
                 raise Refused("`once %s` is not available in this version" % name)
             return func(args, root)
-        raise Refused("unknown command `%s`. Example: %s" % (_short(name, 30), EXAMPLE))
+        raise Refused("unknown command `%s`. Example: %s" % (_safe(name, root, 30), EXAMPLE))
     except Refused as err:
         return 1, "refused: %s" % err
     except Exception as err:  # the plugin's own fault: say so in one line, change nothing

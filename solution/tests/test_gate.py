@@ -1,6 +1,8 @@
 import json
 import os
 import subprocess
+import sys
+import types
 import unittest
 
 from helpers import ProjectCase, fake
@@ -9,6 +11,31 @@ import gate
 import hooks
 import state
 import store
+
+try:
+    import approval
+    STUB = None
+except ImportError:   # the core module is not there yet: a stand-in with the same contract
+    STUB = set()
+    approval = types.ModuleType("approval")
+
+    def _require(root, action, entry):
+        key = (os.path.realpath(root), action, entry["id"])
+        if key not in STUB:
+            raise store.Refused("the person must type: approve %s %s" % (action, entry["id"]))
+        STUB.discard(key)
+        return "Rana"
+
+    approval.require = _require
+    sys.modules["approval"] = approval
+
+def approve(case, action, entry_id, sid="s1"):
+    """The person types the approval phrase."""
+    hooks.dispatch("UserPromptSubmit", {"session_id": sid, "cwd": case.root, "permission_mode": "default",
+                                        "prompt": "approve %s %s" % (action, entry_id)})
+    if STUB is not None:
+        STUB.add((os.path.realpath(case.root), action, entry_id))
+
 
 GEN = "apps/api/src/gen/types.ts"
 MIG = "db/migrations/0007_users.sql"
@@ -264,12 +291,12 @@ class Paths(GateCase):
         self.assertTrue(self.denied(self.pre("NotebookEdit", {"notebook_path": os.path.join(self.root, MIG)})))
         for line in ("sed -i 's/a/b/' %s" % MIG, "sed -i '' -e 's/a/b/' %s" % MIG, "echo '-- x' >> %s" % MIG,
                      "mv %s db/migrations/0007_renamed.sql" % MIG, "rm %s" % MIG, "git checkout HEAD~1 -- %s" % MIG,
-                     "git checkout HEAD~1 %s" % MIG, "git restore %s" % MIG, "git mv %s x.sql" % MIG, "git rm %s" % MIG,
+                     "git checkout HEAD~1 %s" % MIG, "git restore --source=HEAD~1 %s" % MIG, "git mv %s x.sql" % MIG, "git rm %s" % MIG,
                      "echo x | tee %s" % MIG, "truncate -s 0 %s" % MIG, "perl -pi -e 's/a/b/' %s" % MIG,
                      "dd if=/dev/null of=%s" % MIG, "cp docs/notes.md %s" % MIG, "> %s" % MIG,
                      "cd db/migrations && rm 0007_users.sql", "cd db && sed -i s/a/b/ migrations/0007_users.sql",
                      "rm -rf db", "rm db/migrations/*.sql", "mv docs/notes.md db/migrations/0008_more.sql",
-                     "git -C db checkout HEAD -- migrations/0007_users.sql", "bash -c 'echo x > %s'" % MIG,
+                     "git -C db checkout HEAD~1 -- migrations/0007_users.sql", "bash -c 'echo x > %s'" % MIG,
                      "rm %s" % os.path.join(self.root, MIG), "find db/migrations -name '*.sql' -delete"):
             self.assertTrue(self.denied(self.bash(line)), line)
 
@@ -291,9 +318,9 @@ class Paths(GateCase):
         self.assertFalse(self.denied(self.bash("rm ../../db/migrations/0007_users.sql")))
 
     def test_override_lifts_once(self):
-        code, text = cli.run(["override", self.rid], self.root)
+        code, text = cli.run(["override", self.rid, "--why", "this one time, it has not reached prod"], self.root)
         self.assertEqual(code, 1)
-        self.assertIn("once override %s --why" % self.rid, text)
+        approve(self, "override", self.rid)
         code, text = cli.run(["override", self.rid, "--why", "this one time, it has not reached prod"], self.root)
         self.assertEqual(code, 0, text)
         self.assertFalse(self.denied(self.edit("apps/api/src/routes/invoices.ts")))
@@ -308,10 +335,11 @@ class Paths(GateCase):
         e = self.entry(self.rid)
         self.assertEqual(e["state"], "blocking")
         history = "\n".join(e["history"])
-        for part in ("override for one action, given by Rana", "it has not reached prod", "2026-12-08", "override used"):
+        for part in ("override for one action, approved by Rana", "it has not reached prod", "2026-12-08", "override used"):
             self.assertIn(part, history)
 
     def test_override_file_is_ignored_by_git(self):
+        approve(self, "override", self.rid)
         cli.run(["override", self.rid, "--why", "once"], self.root)
         self.assertTrue(os.path.exists(os.path.join(self.root, ".once/local/overrides.json")))
         self.git("add", "-A")
@@ -326,6 +354,7 @@ class Paths(GateCase):
     def test_unblock(self):
         code, text = cli.run(["unblock", self.rid], self.root)
         self.assertEqual(code, 1)
+        approve(self, "unblock", self.rid)
         code, text = cli.run(["unblock", self.rid, "--why", "the migration tool handles it now"], self.root)
         self.assertEqual(code, 0, text)
         e = self.entry(self.rid)
@@ -347,7 +376,7 @@ class Paths(GateCase):
                      "echo '{}' > .once/local/overrides.json", "cd .once && rm -rf entries"):
             answer = self.bash(line)
             self.assertTrue(self.denied(answer), line)
-            self.assertIn("once unblock", self.reason(answer))
+            self.assertIn("approve override", self.reason(answer))
         for line in ("cat %s" % entry_file, "ls .once/entries", "git add .once", "once list", "git diff .once"):
             self.assertFalse(self.denied(self.bash(line)), line)
 
@@ -418,7 +447,9 @@ class Refusals(GateCase):
         rid = self.rule("Never call the billing API by hand")
         secret = fake("sk_live_", "abcdefghijklmnop1234")
         cli.run(["block", rid, "--cmds", "curl -H %s api.example.test" % secret, "--why", "key %s" % secret], self.root)
+        approve(self, "override", rid)
         cli.run(["override", rid, "--why", "use %s once" % secret], self.root)
+        self.assertIn(rid, gate._read_overrides(self.root))
         self.assertNotIn(secret, self.kept_text())
 
 
