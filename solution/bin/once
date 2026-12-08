@@ -1,0 +1,14 @@
+#!/bin/sh
+# once: the plugin's command. Runs lib/cli.py with the system python3 (3.9 or later, standard library only).
+self="$0"
+while [ -L "$self" ]; do
+  link="$(readlink "$self")"
+  case "$link" in /*) self="$link" ;; *) self="$(dirname "$self")/$link" ;; esac
+done
+here="$(cd "$(dirname "$self")" && pwd)"
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "refused: once needs python3 and did not find it. Nothing was changed"
+  exit 1
+fi
+# -I: ignore the environment and the current folder when importing. -B: write no .pyc into the plugin.
+exec python3 -I -B "$here/../lib/cli.py" "$@"

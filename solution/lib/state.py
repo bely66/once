@@ -1,0 +1,131 @@
+"""Session state: hashes, counters and flags, outside the project.
+
+    $TMPDIR/once-<hash of the project root>/
+        project.json            facts shared by every session of this project
+        <session id>.json       one session
+
+Nothing here is needed for the memory to work: the folder can be deleted at
+any time. It never holds the person's text. Use h() for anything that came
+from a prompt, a command or its output.
+"""
+import hashlib
+import json
+import os
+import re
+import tempfile
+import time
+
+
+def h(text):
+    """A short hash. The way to remember a command or a typed value without keeping it."""
+    return hashlib.sha256(str(text).encode("utf-8", "replace")).hexdigest()[:16]
+
+
+def state_dir(root):
+    base = os.environ.get("ONCE_STATE_DIR") or tempfile.gettempdir()
+    path = os.path.join(base, "once-" + h(os.path.realpath(root)))
+    try:
+        os.makedirs(path, mode=0o700, exist_ok=True)
+    except OSError:
+        pass
+    return path
+
+
+def _safe_name(session_id):
+    name = re.sub(r"[^A-Za-z0-9_.-]", "_", str(session_id or "no-session"))[:80]
+    return name or "no-session"
+
+
+class State(object):
+    """A small dict saved as one JSON file. A file that cannot be read starts empty."""
+
+    def __init__(self, path):
+        self.path = path
+        self.data = {}
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                self.data = data
+        except (OSError, ValueError):
+            self.data = {}
+
+    def get(self, key, default=None):
+        return self.data.get(key, default)
+
+    def set(self, key, value):
+        self.data[key] = value
+
+    def incr(self, key, by=1):
+        self.data[key] = int(self.data.get(key, 0)) + by
+        return self.data[key]
+
+    def add(self, key, item):
+        """Add an item to a list kept as a set. Returns True when it is new."""
+        items = self.data.setdefault(key, [])
+        if item in items:
+            return False
+        items.append(item)
+        return True
+
+    def has(self, key, item):
+        return item in self.data.get(key, [])
+
+    def save(self):
+        try:
+            folder = os.path.dirname(self.path)
+            fd, tmp = tempfile.mkstemp(dir=folder, prefix=".tmp-")
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(self.data, f)
+            os.replace(tmp, self.path)
+        except OSError:
+            pass  # state is a convenience. Losing it must not stop anything
+
+
+def session(root, session_id):
+    return State(os.path.join(state_dir(root), _safe_name(session_id) + ".json"))
+
+
+def project(root):
+    return State(os.path.join(state_dir(root), "project.json"))
+
+
+# --- the turn ---------------------------------------------------------------------------
+# A turn starts at the person's message and ends at Stop. Flags set in a turn
+# are cleared when the next one starts.
+
+def start_turn(st):
+    st.set("turn", {"n": int(st.get("turn", {}).get("n", 0)) + 1, "at": time.time()})
+
+
+def turn(st):
+    return st.data.setdefault("turn", {"n": 0, "at": 0})
+
+
+def mark_capture(root):
+    """Called by the CLI each time it keeps something, so the stop net knows."""
+    try:
+        with open(os.path.join(state_dir(root), "capture.stamp"), "w") as f:
+            f.write(str(time.time()))
+    except OSError:
+        pass
+
+
+def capture_since(root, when):
+    """True when the CLI kept something after `when` (a time.time() value)."""
+    try:
+        return os.path.getmtime(os.path.join(state_dir(root), "capture.stamp")) >= when
+    except OSError:
+        return False
+
+
+def log(root, text):
+    """One line in the plugin's own debug log. Pass facts only: an event name, an error type."""
+    try:
+        path = os.path.join(state_dir(root), "errors.log")
+        if os.path.exists(path) and os.path.getsize(path) > 200000:
+            os.replace(path, path + ".1")
+        with open(path, "a", encoding="utf-8") as f:
+            f.write("%s %s\n" % (time.strftime("%Y-%m-%dT%H:%M:%S"), str(text)[:300]))
+    except OSError:
+        pass

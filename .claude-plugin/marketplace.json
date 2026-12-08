@@ -1,11 +1,13 @@
 {
-  "name": "never-say-it-twice",
-  "owner": { "name": "Your name" },
+  "name": "once",
+  "owner": {
+    "name": "Mohamed Nabil"
+  },
   "plugins": [
     {
-      "name": "never-say-it-twice",
+      "name": "once",
       "source": "./solution",
-      "description": "My entry for the Never say it twice challenge."
+      "description": "Gives a project a memory: keeps what was agreed and why, ends a rule when it stops being true, brings it back only where it belongs, and blocks an action when a rule keeps getting broken."
     }
   ]
 }

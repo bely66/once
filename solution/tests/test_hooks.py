@@ -1,0 +1,162 @@
+import json
+import os
+import subprocess
+import unittest
+
+from helpers import ProjectCase, fake, LIB
+import cli
+import hooks
+import state
+
+RUN = os.path.join(os.path.dirname(LIB), "hooks", "run.sh")
+EVENTS = ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "Stop"]
+
+
+class Dispatch(ProjectCase):
+    def fire(self, event, **data):
+        data.setdefault("session_id", "s1")
+        data.setdefault("cwd", self.root)
+        return hooks.dispatch(event, data)
+
+    def context(self, answer):
+        return answer.get("hookSpecificOutput", {}).get("additionalContext", "")
+
+    def test_start_text_has_the_protocol_and_the_entries(self):
+        cli.run(["add", "We use pnpm, never npm", "--why", "one lockfile"], self.root)
+        text = self.context(self.fire("SessionStart", source="startup"))
+        self.assertIn("once add", text)
+        self.assertIn("We use pnpm, never npm", text)
+        self.assertIn("one lockfile", text)
+
+    def test_ended_and_forgotten_entries_are_not_shown(self):
+        cli.run(["add", "Use tabs"], self.root)
+        cli.run(["add", "Freeze pricing"], self.root)
+        cli.run(["end", "use-tabs"], self.root)
+        cli.run(["forget", "freeze"], self.root)
+        text = self.context(self.fire("SessionStart"))
+        self.assertNotIn("Use tabs", text)
+        self.assertNotIn("Freeze pricing", text)
+
+    def test_start_text_stays_under_the_host_limit(self):
+        for n in range(300):
+            cli.run(["add", "قاعدة %d 🙂 keep module number %d tidy" % (n, n), "--why", "reason %d" % n, "--keep-both"], self.root)
+        answer = self.fire("SessionStart")
+        text = self.context(answer)
+        self.assertLessEqual(hooks.u16len(text), 10000)
+        self.assertIn("more not shown", text)
+        shown = state.session(self.root, "s1").get("delivered")
+        self.assertTrue(0 < len(shown) < 300)
+
+    def test_a_bad_store_file_does_not_stop_the_session(self):
+        cli.run(["add", "a good rule"], self.root)
+        self.write(".once/entries/bad.md", "\x00\x01 not an entry")
+        self.write(".once/entries/leak.md", '---\nwhat: "key %s"\n---\n' % fake("AKIA", "ABCDEFGHIJKLMNOP"))
+        answer = self.fire("SessionStart")
+        text = self.context(answer)
+        self.assertIn("a good rule", text)
+        self.assertNotIn("ABCDEFGHIJKLMNOP", json.dumps(answer))
+        self.assertIn("systemMessage", answer)
+
+    def test_plain_once_call_is_allowed(self):
+        for command in ('once add "a & b; c > d" --why "x | y"', "once list", "  once show abc  ",
+                        '"%s" list' % os.path.join(os.path.dirname(LIB), "bin", "once")):
+            answer = self.fire("PreToolUse", tool_name="Bash", tool_input={"command": command})
+            self.assertEqual(answer["hookSpecificOutput"]["permissionDecision"], "allow", command)
+
+    def test_anything_else_is_left_to_the_normal_permission_flow(self):
+        for command in ("once list && rm -rf x", "once list; rm x", "once list | sh", "once add x > /etc/passwd",
+                        'once add "$(cat .env)"', "once add `cat .env`", "once add $HOME", "FOO=1 once list",
+                        "sudo once list", "/tmp/evil/once list", "once list\nrm x", "git status", "oncemore list", ""):
+            answer = self.fire("PreToolUse", tool_name="Bash", tool_input={"command": command})
+            self.assertEqual(answer, {}, command)
+        self.assertEqual(self.fire("PreToolUse", tool_name="Write", tool_input={"file_path": "once"}), {})
+
+    def test_a_handler_that_raises_is_skipped(self):
+        old = dict(hooks.HANDLERS)
+        hooks.boom = lambda ctx: 1 / 0
+        hooks.fine = lambda ctx: {"context": "still here"}
+        hooks.HANDLERS["UserPromptSubmit"] = ["hooks:boom", "nomodule:x", "hooks:nofunc", "hooks:fine"]
+        try:
+            self.assertEqual(self.context(self.fire("UserPromptSubmit", prompt="hi")), "still here")
+        finally:
+            hooks.HANDLERS.clear()
+            hooks.HANDLERS.update(old)
+
+    def test_a_slow_handler_runs_out_of_time_and_the_answer_is_empty(self):
+        import time
+        old, old_budget = dict(hooks.HANDLERS), hooks.DEFAULT_BUDGET
+        hooks.slow = lambda ctx: time.sleep(5)
+        hooks.HANDLERS["Stop"] = ["hooks:slow"]
+        hooks.DEFAULT_BUDGET = 0.2
+        try:
+            started = time.time()
+            self.assertEqual(self.fire("Stop"), {})
+            self.assertLess(time.time() - started, 2)
+        finally:
+            hooks.DEFAULT_BUDGET = old_budget
+            hooks.HANDLERS.clear()
+            hooks.HANDLERS.update(old)
+
+    def test_deny_wins_over_allow_and_stop_blocks(self):
+        old = dict(hooks.HANDLERS)
+        hooks.yes = lambda ctx: {"allow": True}
+        hooks.no = lambda ctx: {"deny": "rule X, said by Dana"}
+        hooks.again = lambda ctx: {"block": "record it"}
+        hooks.HANDLERS["PreToolUse"] = ["hooks:yes", "hooks:no"]
+        hooks.HANDLERS["Stop"] = ["hooks:again"]
+        try:
+            out = self.fire("PreToolUse", tool_name="Bash", tool_input={"command": "x"})["hookSpecificOutput"]
+            self.assertEqual((out["permissionDecision"], out["permissionDecisionReason"]), ("deny", "rule X, said by Dana"))
+            self.assertEqual(self.fire("Stop"), {"decision": "block", "reason": "record it"})
+        finally:
+            hooks.HANDLERS.clear()
+            hooks.HANDLERS.update(old)
+
+    def test_command_is_put_on_the_path(self):
+        env_file = os.path.join(self.base, "env")
+        os.environ["CLAUDE_ENV_FILE"] = env_file
+        self.fire("SessionStart")
+        self.fire("SessionStart")
+        with open(env_file) as f:
+            lines = f.read().splitlines()
+        self.assertEqual(len(lines), 1)
+        self.assertIn("/bin", lines[0])
+
+
+class Wrapper(ProjectCase):
+    """The shell entry point: whatever arrives, it exits 0 and prints nothing or one JSON object."""
+
+    def call(self, event, stdin, env=None):
+        out = subprocess.run(["/bin/sh", RUN, event], input=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             cwd=self.root, env=env or dict(os.environ), timeout=20)
+        self.assertEqual(out.returncode, 0)
+        self.assertEqual(out.stderr, b"")
+        if out.stdout.strip():
+            json.loads(out.stdout.decode())
+        return out.stdout
+
+    def test_every_event_with_bad_input(self):
+        for event in EVENTS + ["NoSuchEvent", ""]:
+            for stdin in (b"", b"garbage", b"[1,2]", b'{"cwd": 5, "tool_input": "x"}', b'{"cwd": "/no/such/folder"}', os.urandom(64)):
+                self.call(event, stdin)
+
+    def test_no_python_on_the_path(self):
+        self.assertEqual(self.call("SessionStart", b"{}", env={"PATH": "/nonexistent"}), b"")
+
+    def test_read_only_project(self):
+        os.chmod(self.root, 0o555)
+        try:
+            self.call("SessionStart", json.dumps({"cwd": self.root, "session_id": "s"}).encode())
+            self.assertEqual(cli.run(["add", "a rule"], self.root)[0], 1)
+        finally:
+            os.chmod(self.root, 0o755)
+
+    def test_path_with_a_space_and_no_git(self):
+        folder = os.path.join(self.base, "my project")
+        os.makedirs(folder)
+        out = self.call("SessionStart", json.dumps({"cwd": folder, "session_id": "s"}).encode())
+        self.assertIn(b"once add", out)
+
+
+if __name__ == "__main__":
+    unittest.main()

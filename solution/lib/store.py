@@ -1,0 +1,399 @@
+"""The store: one file per entry, in .once/entries/<id>.md.
+
+An entry file is a small header of `field: value` lines between two `---`
+lines, then a readable body. The header is the truth. The body is written
+from it each time and is never read back.
+
+Header values are JSON: a string in double quotes, or a list in square
+brackets. `strikes` and `history` are lists with one `  - "..."` line per
+item, so two branches that each add a line merge cleanly.
+
+This format is frozen. A change to it goes through the core's author.
+"""
+import json
+import os
+import re
+import tempfile
+import unicodedata
+import hashlib
+
+import facts
+import secretscan
+
+FORMAT = 1
+
+# Field order in the file. (name, kind, default)
+FIELDS = [
+    ("id", "str", ""),
+    ("kind", "str", "rule"),          # decision | rule | lesson
+    ("state", "str", "live"),         # live | blocking | ended | replaced | forgotten
+    ("what", "str", ""),              # the rule, decision or lesson, one sentence
+    ("why", "str", "not stated"),     # the reason as said. Never invented
+    ("who", "str", ""),               # who said it or agreed to it
+    ("when", "str", ""),              # YYYY-MM-DD
+    ("source", "str", "session"),     # session | pasted message | failed command | ...
+    ("role", "str", "person"),        # person | third-party
+    ("scope", "str", "whole project"),  # where it applies, in plain words
+    ("paths", "list", []),            # globs, relative to the project root
+    ("task", "list", []),             # task words: "commit", "migration", ...
+    ("until", "str", ""),             # branch:<name> | tag:<glob> | date:<YYYY-MM-DD> | gone:<path> | said:<text>
+    ("block_paths", "list", []),      # globs that are denied while state is blocking
+    ("block_cmds", "list", []),       # command patterns that are denied while state is blocking
+    ("allow_cmds", "list", []),       # named exceptions, such as a dry run
+    ("allowed", "str", ""),           # the allowed way, shown in the deny message
+    ("replaces", "str", ""),          # id of the entry this one replaced
+    ("strikes", "lines", []),         # one line per recorded break
+    ("history", "lines", []),         # one line per event, oldest first
+]
+KINDS = ("decision", "rule", "lesson")
+STATES = ("live", "blocking", "ended", "replaced", "forgotten")
+ACTIVE = ("live", "blocking")
+ROLES = ("person", "third-party")
+UNTIL_KINDS = ("branch", "tag", "date", "gone", "said")
+
+_TEXT_FIELDS = [name for name, kind, _ in FIELDS if kind == "str"]
+_LIST_FIELDS = [name for name, kind, _ in FIELDS if kind in ("list", "lines")]
+_KIND = {name: kind for name, kind, _ in FIELDS}
+MAX_TEXT = 600  # characters, for what and why. A paste is never stored.
+
+
+class Refused(Exception):
+    """The store will not do this. The message is one line for the model."""
+
+
+def once_dir(root):
+    return os.path.join(root, ".once")
+
+
+def entries_dir(root):
+    return os.path.join(root, ".once", "entries")
+
+
+def local_dir(root):
+    return os.path.join(root, ".once", "local")
+
+
+def new_entry(**fields):
+    entry = {name: (list(default) if isinstance(default, list) else default) for name, _, default in FIELDS}
+    for key, value in fields.items():
+        if key not in entry:
+            raise Refused("unknown field: %s" % key)
+        entry[key] = value
+    return entry
+
+
+def is_active(entry):
+    return entry.get("state") in ACTIVE and not entry.get("_problem")
+
+
+# --- text ------------------------------------------------------------------------
+
+def _one_line(text):
+    return re.sub(r"\s+", " ", str(text or "")).strip()
+
+
+def normalize(text):
+    """Words in order, lowercase, no punctuation. Two texts are the same entry only when this matches."""
+    text = unicodedata.normalize("NFKC", str(text or "")).lower()
+    return " ".join(re.findall(r"\w+", text, re.UNICODE))
+
+
+def words(text):
+    return set(normalize(text).split())
+
+
+def slug(text, limit=6):
+    """A short, readable, ASCII id part. Built from text that is already redacted."""
+    ascii_text = unicodedata.normalize("NFKD", str(text or "")).encode("ascii", "ignore").decode("ascii")
+    parts = re.findall(r"[a-z0-9]+", ascii_text.lower())[:limit]
+    name = "-".join(parts)[:48].strip("-")
+    if len(name) < 3:
+        name = "entry-" + hashlib.sha256(str(text).encode("utf-8")).hexdigest()[:8]
+    return name
+
+
+# --- file format -------------------------------------------------------------------
+
+def render(entry):
+    lines = ["---", "once: %d" % FORMAT]
+    for name, kind, _ in FIELDS:
+        value = entry.get(name)
+        if kind == "str":
+            lines.append("%s: %s" % (name, json.dumps(_one_line(value), ensure_ascii=False)))
+        elif kind == "list":
+            lines.append("%s: %s" % (name, json.dumps([_one_line(v) for v in (value or [])], ensure_ascii=False)))
+        else:
+            lines.append("%s:" % name)
+            for item in value or []:
+                lines.append("  - %s" % json.dumps(_one_line(item), ensure_ascii=False))
+    lines.append("---")
+    lines.append("")
+    lines.append("# %s" % _one_line(entry.get("what")))
+    lines.append("")
+    lines.append("- **Why:** %s" % _one_line(entry.get("why")))
+    lines.append("- **Who, when:** %s, %s" % (_one_line(entry.get("who")), _one_line(entry.get("when"))))
+    lines.append("- **Came from:** %s (%s)" % (_one_line(entry.get("source")), _one_line(entry.get("role"))))
+    lines.append("- **Applies to:** %s" % _one_line(entry.get("scope")))
+    if entry.get("until"):
+        lines.append("- **Ends when:** %s" % _one_line(entry.get("until")))
+    lines.append("- **State:** %s" % _one_line(entry.get("state")))
+    lines.append("")
+    return "\n".join(lines)
+
+
+def parse(text):
+    """Header text to an entry. Raises ValueError when the header cannot be read."""
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        raise ValueError("no header")
+    entry = new_entry()
+    current = None
+    closed = False
+    for line in lines[1:]:
+        if line.strip() == "---":
+            closed = True
+            break
+        if line.startswith("  - ") or line.startswith("- "):
+            if current is None:
+                raise ValueError("list item with no field")
+            item = line.split("- ", 1)[1].strip()
+            entry[current].append(_value(item, "str"))
+            continue
+        if not line.strip():
+            continue
+        if ":" not in line:
+            raise ValueError("bad line")
+        key, raw = line.split(":", 1)
+        key, raw = key.strip(), raw.strip()
+        current = None
+        if key == "once":
+            continue
+        if key not in _KIND:
+            continue  # a field from a newer version: keep going
+        kind = _KIND[key]
+        if kind == "lines" or (kind == "list" and raw == ""):
+            entry[key] = []
+            current = key
+        else:
+            entry[key] = _value(raw, kind)
+    if not closed:
+        raise ValueError("header not closed")
+    if not entry["what"]:
+        raise ValueError("no what")
+    return entry
+
+
+def _value(raw, kind):
+    try:
+        value = json.loads(raw)
+    except ValueError:
+        value = raw.strip("\"'")  # a hand edit without quotes
+    if kind == "list":
+        if isinstance(value, list):
+            return [str(v) for v in value]
+        return [str(value)] if value else []
+    return "" if value is None else str(value)
+
+
+# --- read ----------------------------------------------------------------------------
+
+def load_all(root):
+    """Every entry, oldest first, and a list of problems.
+
+    A file that cannot be read or that holds a secret is not used: its entry
+    is left out and one problem line names the file. Nothing is deleted.
+    """
+    entries, problems = [], []
+    folder = entries_dir(root)
+    try:
+        names = sorted(n for n in os.listdir(folder) if n.endswith(".md"))
+    except OSError:
+        return entries, problems
+    for name in names:
+        path = os.path.join(folder, name)
+        rel = ".once/entries/" + name
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                text = f.read()
+            entry = parse(text)
+        except (OSError, ValueError, UnicodeError) as err:
+            problems.append("%s cannot be read (%s) and is not used. The file is left as it is." % (rel, err))
+            continue
+        if secretscan.has_secret(text, root):
+            problems.append("%s holds a secret and is not used. Remove the value from the file and rotate the key." % rel)
+            continue
+        entry["id"] = name[:-3]
+        entry["_file"] = rel
+        entries.append(entry)
+    entries.sort(key=lambda e: (e.get("when", ""), e.get("id", "")))
+    return entries, problems
+
+
+def find(root, ref, entries=None):
+    """One entry by id, or by a unique part of its id. Raises Refused otherwise."""
+    if entries is None:
+        entries, _ = load_all(root)
+    ref = str(ref or "").strip()
+    if ref.endswith(".md"):
+        ref = os.path.basename(ref)[:-3]
+    exact = [e for e in entries if e["id"] == ref]
+    if exact:
+        return exact[0]
+    part = [e for e in entries if ref and ref in e["id"]]
+    if len(part) == 1:
+        return part[0]
+    if not part:
+        raise Refused("no entry with id %s. Run: once list" % ref)
+    raise Refused("%s matches %d entries: %s" % (ref, len(part), ", ".join(e["id"] for e in part[:5])))
+
+
+# --- write ---------------------------------------------------------------------------
+
+def clean(entry, root):
+    """Redact every text in the entry, in place. Returns the findings."""
+    findings = []
+    for name in _TEXT_FIELDS:
+        if name in ("id", "kind", "state", "role", "when"):
+            continue
+        entry[name], found = secretscan.redact(_one_line(entry.get(name)), root)
+        findings += found
+    for name in _LIST_FIELDS:
+        items = []
+        for item in entry.get(name) or []:
+            text, found = secretscan.redact(_one_line(item), root)
+            findings += found
+            items.append(text)
+        entry[name] = items
+    for name in ("what", "why"):
+        if len(entry[name]) > MAX_TEXT:
+            entry[name] = entry[name][: MAX_TEXT - 1].rstrip() + "…"
+    return findings
+
+
+def _prepare(root):
+    folder = entries_dir(root)
+    os.makedirs(folder, exist_ok=True)
+    ignore = os.path.join(once_dir(root), ".gitignore")
+    if not os.path.exists(ignore):
+        _atomic_write(ignore, "local/\n")
+    return folder
+
+
+def _atomic_write(path, text):
+    folder = os.path.dirname(path)
+    fd, tmp = tempfile.mkstemp(dir=folder, prefix=".tmp-", suffix=".md~")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def add(root, entry):
+    """Write a new entry. Sets its id. Returns the findings of the secret scan."""
+    findings = clean(entry, root)  # before the id and the file name are built
+    if not entry["what"]:
+        raise Refused("nothing to keep: the text is empty")
+    if not entry.get("when"):
+        entry["when"] = facts.today()
+    if not entry["history"]:
+        entry["history"] = ["%s added, said by %s" % (facts.today(), entry.get("who") or "the person")]
+    folder = _prepare(root)
+    base = "%s-%s" % (entry["when"], slug(entry["what"]))
+    for n in range(1, 100):
+        entry_id = base if n == 1 else "%s-%d" % (base, n)
+        path = os.path.join(folder, entry_id + ".md")
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)  # two sessions never share an id
+        except FileExistsError:
+            continue
+        os.close(fd)
+        entry["id"] = entry_id
+        entry["_file"] = ".once/entries/%s.md" % entry_id
+        try:
+            _atomic_write(path, render(entry))
+        except Exception:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+            raise
+        return findings
+    raise Refused("too many entries with the same first words today")
+
+
+def save(root, entry, event=None):
+    """Write an entry that already has an id. `event` adds one history line."""
+    if not entry.get("id"):
+        raise Refused("entry has no id")
+    if event:
+        entry["history"] = list(entry.get("history") or []) + ["%s %s" % (facts.today(), _one_line(event))]
+    findings = clean(entry, root)
+    folder = _prepare(root)
+    _atomic_write(os.path.join(folder, entry["id"] + ".md"), render(entry))
+    return findings
+
+
+def end(root, entry, reason, state="ended"):
+    """End an entry. It stays in the store as history and is no longer delivered or enforced."""
+    if state not in ("ended", "replaced", "forgotten"):
+        raise Refused("bad end state: %s" % state)
+    entry["state"] = state
+    return save(root, entry, "%s: %s" % (state, reason))
+
+
+# --- questions the tracks ask ----------------------------------------------------------
+
+def same_text(entries, what):
+    """The active entry whose text matches in the same order, or None."""
+    target = normalize(what)
+    for entry in entries:
+        if is_active(entry) and normalize(entry["what"]) == target:
+            return entry
+    return None
+
+
+def similar(entries, what, threshold=0.7):
+    """Active entries that share most of their words with `what`, closest first.
+
+    A reversed decision uses the same words in another order, so this is a
+    reason to ask, never a reason to drop the new text.
+    """
+    target = words(what)
+    scored = []
+    for entry in entries:
+        if not is_active(entry):
+            continue
+        other = words(entry["what"])
+        if not target or not other:
+            continue
+        score = len(target & other) / float(len(target | other))
+        if score >= threshold:
+            scored.append((score, entry))
+    scored.sort(key=lambda pair: -pair[0])
+    return [entry for _, entry in scored]
+
+
+def parse_until(text):
+    """(kind, value) for an end condition, or raises Refused with the forms that work."""
+    text = _one_line(text)
+    if not text:
+        return ("", "")
+    if ":" in text:
+        kind, value = text.split(":", 1)
+        kind, value = kind.strip().lower(), value.strip()
+        if kind in UNTIL_KINDS and value:
+            if kind == "date" and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+                raise Refused("--until date needs YYYY-MM-DD, for example: --until date:%s" % facts.today())
+            return (kind, value)
+    raise Refused(
+        "--until needs one of: branch:<name> (ends when merged), tag:<name>, date:<YYYY-MM-DD>, "
+        "gone:<path>, said:<what the person is waiting for>"
+    )
