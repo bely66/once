@@ -162,16 +162,13 @@ class Table(GateCase):
         rid = self.rule("Never force-push")
         code, text = self.once("strike", rid, "--cmds", *FORCE)
         self.assertEqual(code, 0, text)
-        self.assertIn("strike 1", text)
-        self.assertEqual(self.entry(rid)["state"], "live")
-        code, text = self.once("strike", rid)
-        self.assertIn("now a block", text)
+        self.assertIn("now a block", text)      # the person's correction is a confirmed break
         self.assertEqual(self.entry(rid)["state"], "blocking")
+        self.assertTrue(self.denied(self.bash("git push -f")))
 
     def test_row5_then_the_hook_sees_the_second_break(self):
         rid = self.rule("Never force-push")
         self.once("strike", rid, "--cmds", *FORCE)
-        self.assertFalse(self.denied(self.bash("git push -f")))
         self.assertEqual(self.entry(rid)["state"], "blocking")
         self.assertTrue(self.denied(self.bash("git push -f")))
 
@@ -204,8 +201,8 @@ class Table(GateCase):
         self.bash("git push --force-with-lease")
         self.edit("apps/api/src/generic/x.ts")
         code, text = self.once("strike", rid, "--cmds", *FORCE, "--paths", "apps/api/src/gen/**")
-        self.assertIn("strike 1", text)
-        self.assertEqual(self.entry(rid)["state"], "live")
+        self.assertIn("now a block", text)
+        self.assertEqual(self.entry(rid)["state"], "blocking")
 
     def test_state_holds_no_command_text(self):
         self.force_rule()

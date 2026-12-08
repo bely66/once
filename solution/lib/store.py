@@ -494,7 +494,5 @@ def parse_until(text):
             if kind == "date" and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
                 raise Refused("--until date needs YYYY-MM-DD, for example: --until date:%s" % facts.today())
             return (kind, value)
-    raise Refused(
-        "--until needs one of: branch:<name> (ends when merged), tag:<name>, date:<YYYY-MM-DD>, "
-        "gone:<path>, said:<what the person is waiting for>. branch: and tag: work before the branch or tag exists"
-    )
+    # Free text is what the person said it waits for: kept as said:<text>. A rule is never lost over a format.
+    return ("said", text)

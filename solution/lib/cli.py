@@ -171,9 +171,9 @@ def cmd_add(args, root):
     role = "third-party" if a.pasted else a.role.strip().lower()
     if role not in store.ROLES:
         raise Refused("--role is one of: %s (use third-party for text pasted from someone else)" % ", ".join(store.ROLES))
-    when = a.when.strip() or facts.today()
-    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", when):
-        raise Refused("--when needs a date as YYYY-MM-DD. Today is %s" % facts.today())
+    when = facts.resolve_date(a.when) if a.when.strip() else facts.today()
+    if not when:
+        raise Refused("--when needs a date: YYYY-MM-DD, yesterday, last thursday, 3 days ago. Today is %s" % facts.today())
     until_kind, until_value = store.parse_until(a.until)
     if until_kind == "said" and not a.until_said and _CHECKABLE.search(until_value):
         raise Refused(

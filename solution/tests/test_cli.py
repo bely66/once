@@ -82,8 +82,8 @@ class Add(ProjectCase):
         self.assertEqual(code, 0)
 
     def test_bad_input_is_refused_in_one_line_and_changes_nothing(self):
-        for argv in (["add"], ["add", "x", "--why"], ["add", "x", "--until", "friday"], ["add", "x", "--kind", "law"],
-                     ["add", "x", "--when", "yesterday"], ["end"], ["show", "nope"], ["frobnicate"], ["doc", "undo"]):
+        for argv in (["add"], ["add", "x", "--why"], ["add", "x", "--kind", "law"],
+                     ["add", "x", "--when", "someday"], ["end"], ["show", "nope"], ["frobnicate"], ["doc", "undo"]):
             code, text = cli.run(argv, self.root)
             self.assertEqual(code, 1, argv)
             self.assertTrue(text.startswith("refused: "), text)

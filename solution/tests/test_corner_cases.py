@@ -334,7 +334,7 @@ class UntilSaid(Case):
 
     def test_help_and_the_refusal_say_a_branch_need_not_exist_yet(self):
         self.assertIn("before the branch or tag exists", cli.run(["help"], self.root)[1])
-        self.assertIn("before the branch or tag exists", cli.run(["add", "Rule", "--until", "someday"], self.root)[1])
+        self.assertIn("until said:someday", cli.run(["add", "Rule", "--until", "someday"], self.root)[1])
 
 
 class LessonWho(Case):

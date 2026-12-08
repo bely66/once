@@ -8,6 +8,7 @@ No function raises. A git call that fails or takes too long gives an empty
 answer, so the plugin never stops the person's work.
 """
 import datetime
+import re
 import hashlib
 import os
 import subprocess
@@ -48,6 +49,36 @@ def project_root(cwd=None):
 
 def is_git(root):
     return git(root, "rev-parse", "--git-dir") is not None
+
+
+_DAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+
+
+def resolve_date(text):
+    """YYYY-MM-DD for a date as said: 2026-12-03, today, yesterday, last thursday, 3 days ago, last week. Else None.
+
+    Code decides dates. A weekday is the most recent one before today.
+    """
+    t = " ".join(str(text or "").lower().replace(",", " ").split())
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", t):
+        return t
+    now = datetime.date.fromisoformat(today())
+    t = re.sub(r"^(on|since|from)\s+", "", t)
+    if t in ("today", "now"):
+        return now.isoformat()
+    if t == "yesterday":
+        return (now - datetime.timedelta(days=1)).isoformat()
+    if t in ("last week", "a week ago"):
+        return (now - datetime.timedelta(days=7)).isoformat()
+    m = re.fullmatch(r"(\d+|a|an|one|two|three|four|five)\s+(day|week)s?\s+ago", t)
+    if m:
+        n = {"a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5}.get(m.group(1)) or int(m.group(1))
+        return (now - datetime.timedelta(days=n * (7 if m.group(2) == "week" else 1))).isoformat()
+    m = re.fullmatch(r"(?:last |on |this past |past )?(" + "|".join(_DAYS) + r")", t)
+    if m:
+        back = (now.weekday() - _DAYS.index(m.group(1))) % 7 or 7
+        return (now - datetime.timedelta(days=back)).isoformat()
+    return None
 
 
 def today():

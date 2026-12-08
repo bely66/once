@@ -504,6 +504,118 @@ def cmd_check(args, root):
     return 0, "\n".join(clean) if clean else "nothing to clean in %s" % ", ".join(files)
 
 
+# --- hooks: a hand edit of an instruction file, and a stale command the person mentions -------------
+
+def _segments(text):
+    """The protected blocks of a text, each as its exact bytes."""
+    lines = split_lines(text)
+    locked = protected_lines(lines)
+    out, run = [], []
+    for i, line in enumerate(lines):
+        if i in locked:
+            run.append(line)
+        elif run:
+            out.append("".join(run))
+            run = []
+    if run:
+        out.append("".join(run))
+    return out
+
+
+def _after_edit(ctx, text):
+    """The file text the tool call would leave, or None when it cannot be told."""
+    tool, inp = ctx.tool_name, ctx.tool_input
+    if tool == "Write":
+        content = inp.get("content")
+        return content if isinstance(content, str) else None
+    edits = inp.get("edits") if tool == "MultiEdit" else [inp]
+    if not isinstance(edits, list):
+        return None
+    for e in edits:
+        old, new = (e or {}).get("old_string"), (e or {}).get("new_string")
+        if not isinstance(old, str) or not isinstance(new, str) or not old or old not in text:
+            return None   # the tool will refuse this one itself
+        text = text.replace(old, new) if (e or {}).get("replace_all") else text.replace(old, new, 1)
+    return text
+
+
+PROTECTED_MESSAGE = (
+    "once: that change reaches a protected block (DO NOT EDIT) in %s. The block stays byte for byte as it is, even when a "
+    "line inside it is outdated. Nothing was changed. Put the new fact in the store: "
+    'once add "<the fact>" --why "<the reason as said>" --paths %s'
+)
+
+
+def on_pre_tool(ctx):
+    """A hand edit of an instruction file: never inside a protected block, and not a way to keep a fact."""
+    tool = ctx.tool_name
+    try:
+        if tool in ("Edit", "Write", "MultiEdit"):
+            target = ctx.tool_input.get("file_path")
+            if not isinstance(target, str) or not target.strip():
+                return None
+            rel = facts.relpath(ctx.root, target, cwd=ctx.cwd)
+            if not rel or not is_instruction_file(rel):
+                return None
+            try:
+                with open(os.path.join(ctx.root, rel), "r", encoding="utf-8", errors="surrogateescape", newline="") as f:
+                    text = f.read(MAX_BYTES)
+            except OSError:
+                return None
+            after = _after_edit(ctx, text)
+            if after is not None and _segments(after) != _segments(text):
+                return {"deny": PROTECTED_MESSAGE % (rel, shlex.quote(rel))}
+            return {"context": (
+                "once: %s is an instruction file. Do not edit it to remember something: that goes in the store (once add). "
+                "If the person said a line in it is wrong or outdated, change only that line: "
+                'once doc replace --file %s --old "<the exact line>" --new "<the new line>", then record the fact.'
+                % (rel, shlex.quote(rel)) + _stale_note(ctx.root, rel, text))}
+        if tool == "Bash":
+            import gate
+            act = gate._action(ctx)
+            for write in (act.writes if act else []):
+                rel = write[1]
+                if is_instruction_file(rel) and os.path.isfile(os.path.join(ctx.root, rel)):
+                    with open(os.path.join(ctx.root, rel), "r", encoding="utf-8", errors="replace") as f:
+                        if protected_lines(split_lines(f.read(MAX_BYTES))):
+                            return {"deny": PROTECTED_MESSAGE % (rel, shlex.quote(rel)) +
+                                    ". To change another line of it: once doc replace --file %s --old \"<line>\" "
+                                    "--new \"<line>\"" % shlex.quote(rel)}
+    except Exception:
+        return None
+    return None
+
+
+def _stale_note(root, rel, text):
+    try:
+        import expire
+        found = expire.stale_lines(root, rel, text)[:3]
+    except Exception:
+        return ""
+    return "".join(" Line %d is outdated: %s. To fix it: %s" % (f["n"], f["fact"], f["fix"]) for f in found)
+
+
+def on_prompt(ctx):
+    """The person mentions a command that a line of an instruction file names and the project does not have."""
+    prompt = str((ctx.data or {}).get("prompt") or "") if hasattr(ctx, "data") else ""
+    if not prompt or len(prompt) > 4000:
+        return None
+    try:
+        import expire
+        out = []
+        for rel in instruction_files(ctx.root)[:6]:
+            _, lines = _load(ctx.root, rel)
+            text = "".join(lines)
+            for f in expire.stale_lines(ctx.root, rel, text):
+                m = re.search(r"it runs `([^`]+)`", f["fact"])
+                if m and m.group(1) in prompt:
+                    out.append("once: line %d of %s names `%s`, and that is not true now: %s. To fix it: %s"
+                               % (f["n"], rel, m.group(1), f["fact"], f["fix"]))
+        return {"context": "\n".join(out[:3])} if out else None
+    except Exception:
+        return None
+
+
 COMMANDS = {"replace": cmd_replace, "remove": cmd_remove, "add": cmd_add, "undo": cmd_undo, "check": cmd_check}
 
 

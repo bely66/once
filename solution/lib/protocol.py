@@ -8,7 +8,7 @@ The example line is copied word for word by the model. It holds nothing that
 is not wanted in every entry: no path, no task word.
 """
 
-LIMIT = 3304  # characters
+LIMIT = 4200  # characters
 
 BASE = """\
 # once: this project's memory
@@ -39,10 +39,15 @@ When the person says an entry is over: once end <id> --why "<what happened>". Wh
 EXTRA = [
     ("A", "An entry for one folder or one kind of task is not listed here. It is shown when the work gets there: apply it then."),
     ("A", "If a check at the end of a turn asks whether something was missed and nothing was, repeat your previous answer unchanged."),
+    ("C", 'For "never touch X / leave X alone / do not edit X / never run Y": find the folder or the whole group of X first, then record the rule with that folder as scope AND as the block pattern, plus the allowed way. Not only the one file that was named.'),
+    ("C", 'A correction ("you edited X", "again", "I told you") settles it: do not argue. If an entry holds the rule, strike that one. If only a line of CLAUDE.md holds it, create it from that line with the globs of ALL files it guards, and strike it in the same command. The next attempt is then denied.'),
     ("C", 'When the person says a kept rule was broken, run in the same turn: once strike <id> --paths "<glob>" or --cmds "<the forbidden command>" --allowed "<what to do instead>". For a rule not kept yet: once strike --new "<rule>" --why "<reason>" with the same flags.'),
     ("C", "In --cmds give every spelling as its own pattern: long and short flags, and other commands that do the same thing."),
     ("C", "When the person says a blocked action is fine this once, run once override <id>; when they say the block is over, once end <id>. They confirm with yes or no. Never do it on your own idea."),
-    ("B", 'When the person says a line in CLAUDE.md or a rules file is outdated, fix that line, never add a second one: once doc replace --file <file> --old "<the exact line>" --new "<the new line>". Also: once doc remove, add, undo, check.'),
+    ("B", 'When the person says a line in CLAUDE.md or a rules file is outdated, fix that line, never add a second one: once doc replace --file <file> --old "<the exact line>" --new "<the new line>", then record the fact. Fix only that line. Never edit CLAUDE.md by hand to remember something. If the person says no: once doc undo. A protected block (DO NOT EDIT) is never changed.'),
+    ("L", 'When a command failed and you then found the fix, keep one lesson for it: once add --kind lesson "Before <failed command>: run <the commands that fixed it, in order>" --why "<the error>". A CLAUDE.md edit is not a lesson.'),
+    ("R", 'Dates: "last thursday", "yesterday", "3 days ago" go in --when as said; the command computes them. --until takes what the person waits for, in their words.'),
+    ("R", 'When a kept rule shapes your work, say so in one line: what, who, when, why. After a successful once add, end your reply with the one line it printed.'),
 ]
 
 

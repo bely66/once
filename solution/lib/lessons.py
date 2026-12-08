@@ -57,9 +57,9 @@ _MASKS = {"echo", "printf", "true", ":", "exit"}
 
 # Faults of the machine, not of the project. Error names the tools print, whatever the language of the session.
 _MACHINE = re.compile(
-    r"could not resolve host|temporary failure in name resolution|network is unreachable|ENOTFOUND|EAI_AGAIN|"
-    r"ETIMEDOUT|ENETUNREACH|getaddrinfo|timed out|no space left on device|ENOSPC|disk quota exceeded|"
-    r"cannot allocate memory|out of memory|ENOMEM|operation was aborted|interrupted",
+    r"could not resolve host|temporary failure in name resolution|network is unreachable|\bENOTFOUND\b|\bEAI_AGAIN\b|"
+    r"\bETIMEDOUT\b|\bENETUNREACH\b|getaddrinfo|timed out|no space left on device|\bENOSPC\b|disk quota exceeded|"
+    r"cannot allocate memory|out of memory|\bENOMEM\b|operation was aborted|interrupted",
     re.IGNORECASE,
 )
 _SIGNALS = (130, 137, 143)   # interrupted, killed, terminated
@@ -261,18 +261,22 @@ def _check_due(ctx, log, h):
             if event[1] not in steps:
                 steps.append(event[1])
     if not at_failure:
-        return
+        return None
     if ctx.st.has("les_asked", h):
-        return
+        return None
     due = ctx.st.get("les_due")
     due = due if isinstance(due, list) else []
     if any(d.get("h") == h for d in due):
-        return
-    due.append({"h": h, "steps": list(reversed(at_failure))[:8]})
+        return None
+    item = {"h": h, "steps": list(reversed(at_failure))[:8]}
+    due.append(item)
     ctx.st.set("les_due", due[-10:])
+    return item
 
 
 def _record(ctx, command, failed, code, output):
+    """Returns the lesson that just became due, or None."""
+    new = None
     log = _log(ctx)
     for simple, status in judge(command, failed, code, output):
         if simple.prog == "once":
@@ -282,9 +286,10 @@ def _record(ctx, command, failed, code, output):
             continue
         h = _key(ctx, simple)
         if status == "ok":
-            _check_due(ctx, log, h)
+            new = _check_due(ctx, log, h) or new
         log.append([status, h])
     ctx.st.set("les_log", log[-LOG_LIMIT:])
+    return new
 
 
 def on_tool_failure(ctx):
@@ -327,7 +332,10 @@ def on_post_tool(ctx):
             output = "%s\n%s" % (response.get("stdout") or "", response.get("stderr") or "")
         else:
             output = response if isinstance(response, str) else ""
-        _record(ctx, command, False, 0, output)
+        new = _record(ctx, command, False, 0, output)
+        if new and not ctx.agent_id and not _has_lesson(ctx.root, new["h"]):
+            # Say it at the moment the fix works, not only at the end: a short run may end before the Stop net.
+            return {"context": _ask(ctx, new["h"], [x for x in new.get("steps") or [] if isinstance(x, str)])}
     except Exception as err:
         state.log(ctx.root, "lessons.on_post_tool %s" % type(err).__name__)
     return None

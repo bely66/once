@@ -49,12 +49,14 @@ HANDLERS = {
     ],
     "UserPromptSubmit": [
         "expire:on_prompt",
+        "docs:on_prompt",
         "capture:on_prompt",
         "deliver:on_prompt",
     ],
     "PreToolUse": [
         "hooks:core_allow_own",
         "gate:on_pre_tool",
+        "docs:on_pre_tool",
         "written:on_pre_tool",
         "deliver:on_pre_tool",
     ],

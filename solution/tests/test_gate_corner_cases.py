@@ -113,8 +113,8 @@ class Case3RestoringIsNotBlocked(Corner):
                 self.assertFalse(self.denied(answer), line % rel)
                 self.assertEqual(self.context(answer), "", line % rel)
         self.assertEqual(self.entry(live)["strikes"], [])
-        code, text = self.once("strike", live)          # no sighting either: one strike, still live
-        self.assertIn("strike 1", text)
+        code, text = self.once("strike", live)          # the person's word alone is a confirmed break
+        self.assertIn("now a block", text)
         self.assertEqual(self.entry(rid)["state"], "blocking")
 
     def test_an_old_version_over_the_file_stays_denied(self):
@@ -220,7 +220,7 @@ class CaseDenyTextGivesThePhrase(Corner):
     def test_the_deny_text_gives_the_exact_phrase_and_stays_short(self):
         rid = self.blocked()
         text = self.reason(self.edit(MIG))
-        self.assertIn("type: approve override %s" % rid, text)
+        self.assertIn("typing exactly: approve override %s" % rid, text)
         for part in ("Applied migration files in db/migrations are immutable", "Rana", "they ran in prod",
                      "add a new migration file"):
             self.assertIn(part, text)

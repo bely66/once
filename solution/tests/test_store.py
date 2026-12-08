@@ -147,9 +147,9 @@ class Questions(ProjectCase):
         self.assertEqual(store.parse_until("branch: redesign"), ("branch", "redesign"))
         self.assertEqual(store.parse_until("date:2026-12-31"), ("date", "2026-12-31"))
         self.assertEqual(store.parse_until(""), ("", ""))
-        for bad in ("friday", "date:next week", "when it ships"):
-            with self.assertRaises(store.Refused):
-                store.parse_until(bad)
+        self.assertEqual(store.parse_until("Rana says otherwise"), ("said", "Rana says otherwise"))
+        with self.assertRaises(store.Refused):
+            store.parse_until("date:next week")
 
 
 if __name__ == "__main__":

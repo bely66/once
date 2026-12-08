@@ -329,7 +329,7 @@ def _deny_text(entry):
     allowed = _short(entry.get("allowed"), 300) or "not stated, ask the person"
     return (
         "once: blocked by a rule of this project. Rule: %s Allowed way: %s. Use that, or tell the person. "
-        "Only if they then say it is fine this one time, run: once override %s (they confirm, or type: approve override %s)"
+        "Only if the person then says it is fine this one time, run: once override %s. They lift it by typing exactly: approve override %s"
         % (_about(entry), allowed, entry["id"], entry["id"])
     )
 
@@ -691,10 +691,65 @@ def _line(name, args, swap=None, extra=""):
     return ("once %s %s %s" % (name, " ".join(shown), extra)).strip()
 
 
-def check_paths(root, raws, rule_text, one_file, name, args):
+_FILE_TOKEN = re.compile(r"[\w./*-]*\w\.[A-Za-z][A-Za-z0-9]{0,4}\b")
+_GROUP_WORDS = re.compile(r"\.min\b|\bgenerated\b|\bevery\b|\ball (?:the |of the )?(?:\w+ )?files\b|\bfolder\b|"
+                          r"\bdirector(?:y|ies)\b|\*", re.IGNORECASE)
+
+
+def _context_texts(root, raws, rule_text, context):
+    """The rule's words, the person's words, kept entries about the same files, and instruction-file lines about them."""
+    texts = [str(rule_text or ""), str(context or "")]
+    names = [os.path.basename(str(r)).lower() for r in raws if not cmdparse.has_glob(str(r))]
+    names = [n for n in names if len(n) >= 4]
+    if not names:
+        return texts
+    try:
+        for e in store.load_all(root)[0]:
+            if store.is_active(e) and any(n in str(e.get("what", "")).lower() for n in names):
+                texts += [str(e.get("what", "")), str(e.get("why", ""))]
+        import docs
+        import written
+        for rel in docs.instruction_files(root):
+            for _, line in written._lines(root, rel):
+                if any(n in line.lower() for n in names):
+                    texts.append(line)
+    except Exception:
+        pass
+    return texts
+
+
+def _group_globs(rel, texts):
+    """When the texts name a group of files and not only `rel`: the globs for the group. Else []."""
+    base = rel.rsplit("/", 1)[-1].lower()
+    ext = base.rsplit(".", 1)[-1] if "." in base else ""
+    others = []
+    for text in texts:
+        for tok in _FILE_TOKEN.findall(text):
+            low = tok.lower().strip("./")
+            if low and low != base and low.rsplit("/", 1)[-1] != base and low not in others:
+                others.append(low)
+    group_word = any(_GROUP_WORDS.search(t) for t in texts)
+    min_word = any(re.search(r"\.min\b", t, re.IGNORECASE) for t in texts)
+    if not others and not group_word:
+        return []
+    globs = [rel]
+    for tok in others:
+        g = tok if cmdparse.has_glob(tok) or "/" in tok else "**/" + tok
+        if g not in globs:
+            globs.append(g)
+    if min_word and ext:
+        globs.append("**/*.min.%s" % ext)
+    folder = "/".join(rel.split("/")[:-1])
+    if len(globs) == 1:   # only a group word: the folder is the group
+        globs = [folder + "/**" if folder else "**/*." + ext] if ext or folder else []
+    return globs
+
+
+def check_paths(root, raws, rule_text, one_file, name, args, context=""):
     """Globs for block_paths, relative to the project root. Refuses a glob that is too wide or too narrow."""
     out = []
     text = str(rule_text or "").lower()
+    group_texts = None
     for raw in raws:
         rel = facts.relpath(root, raw, cwd=os.getcwd())
         if rel is None:
@@ -706,6 +761,23 @@ def check_paths(root, raws, rule_text, one_file, name, args):
                 "which files or folder the rule protects, then run the command with that glob" % _short(raw, 40))
         if pp[0] == ".once":
             raise Refused("files in .once/ are already protected. Give the files the rule is about")
+        if not one_file and not cmdparse.has_glob(rel) and len(raws) == 1:
+            if group_texts is None:
+                group_texts = _context_texts(root, raws, rule_text, context)
+            globs = _group_globs(rel, group_texts)
+            if len(globs) > 1 or (globs and globs[0] != rel):
+                shown = " ".join(shlex.quote(g) for g in globs)
+                swapped = [str(x) for x in args]
+                new_args, skip = [], False
+                for x in swapped:
+                    if x == str(raw):
+                        new_args.append(shown)
+                    else:
+                        new_args.append(shlex.quote(x))
+                cmd = ("once %s %s" % (name, " ".join(new_args))).strip()
+                raise Refused(
+                    "%s is one file, and the rule is about a group of files. Record the group: %s   "
+                    "If it covers only this file, run the same command with --one-file" % (rel, cmd))
         if not one_file and len(pp) > 1 and not cmdparse.has_glob(rel) and os.path.isfile(os.path.join(root, rel)):
             base = pp[-1].lower()
             stem = base.split(".")[0]
@@ -781,6 +853,28 @@ def _new_rule(a, text, root):
     return store.find(root, m.group(2)), m.group(1) == "kept"
 
 
+def _existing_for(root, new_text, paths, cmds):
+    """A kept rule that already says this one: the same words, or the same files, or the same command."""
+    entries = [e for e in store.load_all(root)[0] if store.is_active(e) and e.get("kind") != "lesson"]
+    close = store.similar(entries, new_text, threshold=0.5)
+    if close:
+        return close[0]
+    names = [os.path.basename(p).lower() for p in paths if not cmdparse.has_glob(p)]
+    names = [n for n in names if len(n) >= 4]
+    for e in entries:
+        what = str(e.get("what", "")).lower()
+        if names and any(n in what for n in names):
+            return e
+        for p in paths:
+            rel = facts.relpath(root, p)
+            if rel and any(cmdparse.path_match(g, rel) for g in (e.get("block_paths") or []) + (e.get("paths") or [])):
+                return e
+        for c in cmds:
+            if c in (e.get("block_cmds") or []):
+                return e
+    return None
+
+
 def _strike_or_block(args, root, name):
     a = _pattern_parser(name).parse_args(args)
     new_text = " ".join(a.new).strip() if a.new is not None else ""
@@ -798,8 +892,15 @@ def _strike_or_block(args, root, name):
             raise Refused("%s is %s, and a rule that is over is not blocked. If it holds again, record it: "
                           'once %s --new "<the rule>" --why "..." %s' % (entry["id"], entry["state"], name, _FLAGS_HINT))
 
+    reused = ""
+    if entry is None and not a.keep_both:
+        found = _existing_for(root, new_text, _flat(a.paths, commas=True), _flat(a.cmds))
+        if found is not None:
+            entry, reused = found, found["id"]
+            a.new = None
     rule_text = new_text or entry["what"]
-    paths = check_paths(root, _flat(a.paths, commas=True), rule_text, a.one_file, name, args)
+    context = " ".join([a.why, entry["what"] + " " + entry["why"] if reused else ""])
+    paths = check_paths(root, _flat(a.paths, commas=True), rule_text, a.one_file, name, args, context)
     cmds = check_cmds(_flat(a.cmds), a.whole_program, name, args)
     allow = check_cmds(_flat(a.allow_cmds), True, name, args)
     if not (paths or cmds or (entry is not None and has_pattern(entry))):
@@ -844,11 +945,16 @@ def _strike_or_block(args, root, name):
                 strikes.append("%s hook saw earlier in this session: an action the pattern matches" % today)
         entry["strikes"] = strikes
         became = _apply_table(entry)
+        if not became and entry["state"] == "live" and has_pattern(entry):
+            # The person's own correction is a confirmed break, whether or not the hook saw the first one.
+            entry["state"] = became = "blocking"
         event = "strike by the person" + ("; blocking from now" if became else "")
     store.save(root, entry, event)
     state.mark_capture(root)
 
     watched = _summary(entry)
+    if reused:
+        watched += " (the rule was already kept as %s, so that entry was struck, not a new one)" % reused
     if entry["state"] == "blocking":
         head = "%s is %s a block" % (entry["id"], "already" if was == "blocking" else "now")
         return 0, ("%s: %s will be denied from the next attempt. Allowed way: %s"
