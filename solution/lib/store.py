@@ -466,15 +466,20 @@ _STOP = set("a an the and or of to in on for with is are be we you it its this t
 
 
 def _stem(word):
-    for tail in ("ing", "es", "s", "ed"):
-        if word.endswith(tail) and len(word) - len(tail) >= 4:
-            return word[: -len(tail)]
-    return word
+    for tail in ("ing", "ed", "es", "s"):
+        if word.endswith(tail) and len(word) - len(tail) >= 3:
+            word = word[: -len(tail)]
+            break
+    return word[:-1] if word.endswith("e") and len(word) > 3 else word
 
 
 def content_words(text):
-    """The words that carry the meaning: no filler, light stemming, a hyphen splits a word."""
-    return set(_stem(w) for w in normalize(text).split() if w not in _STOP and len(w) > 1)
+    """The words that carry the meaning: no filler, light stemming. A hyphen or an underscore splits a word."""
+    out = set()
+    for w in normalize(text).replace("_", " ").split():
+        if w not in _STOP and len(w) > 1:
+            out.add(_stem(w))
+    return out
 
 
 def _score(a, b):

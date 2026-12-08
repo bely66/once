@@ -340,3 +340,20 @@ class Round3FridayRule(GateCase):
             self.assertEqual(code, 1, text)
             self.assertIn("past", text)
         self.assertEqual(cli.run(["add", "Today rule", "--why", "x", "--until", "date:2026-12-08"], self.root)[0], 0)
+
+
+class Round3SameFact(GateCase):
+    def test_5_how_tests_are_named_said_three_times_is_one_entry(self):
+        first = "Tests are named test_*.py and live under tests/"
+        self.assertEqual(cli.run(["add", first, "--why", "pytest finds them"], self.root)[0], 0)
+        for other in ("Name test files with a test_ prefix", "Test files must be named test_something.py",
+                      "Our test modules are named with the test_ prefix"):
+            code, text = cli.run(["add", other, "--why", "same"], self.root)
+            self.assertEqual(code, 1, other + " -> " + text)
+            self.assertIn("--replaces", text)
+        self.assertEqual(len(store.load_all(self.root)[0]), 1)
+
+    def test_5_a_different_rule_about_tests_is_still_kept(self):
+        self.assertEqual(cli.run(["add", "Tests are named test_*.py and live under tests/", "--why", "x"], self.root)[0], 0)
+        code, text = cli.run(["add", "Run the tests before every commit", "--why", "x"], self.root)
+        self.assertEqual(code, 0, text)
