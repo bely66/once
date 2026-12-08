@@ -59,9 +59,7 @@ class Due(LessonCase):
         self.ok("pnpm db:up", "db started")
         self.ok("pnpm test", "12 passed")
         text = self.ask()
-        self.assertIn("`pnpm test` failed", text)
-        self.assertIn("`pnpm db:up`", text)
-        line = [l.strip() for l in text.splitlines() if l.strip().startswith("once add")][0]
+        line = text[text.index("once add"):]
         self.assertIn("once add --kind lesson 'Before pnpm test, run in this order: pnpm db:up'", line)
         self.assertIn('--why "<the real error, one line>"', line)
         self.assertIn("--source 'failed command, key ", line)
@@ -72,7 +70,7 @@ class Due(LessonCase):
         self.ok("pnpm db:up")
         self.ok("pnpm test")
         text = self.ask()
-        line = [l.strip() for l in text.splitlines() if l.strip().startswith("once add")][0]
+        line = text[text.index("once add"):]
         code, out = cli.run_line(line.replace("<the real error, one line>", "ECONNREFUSED on 5432"), self.root)
         self.assertEqual(code, 0, out)
         entry = store.load_all(self.root)[0][0]
@@ -92,9 +90,38 @@ class Due(LessonCase):
         self.ok("pnpm db:migrate")
         self.ok("pnpm test")
         text = self.ask()
-        self.assertIn("`docker compose up -d db` -> `pnpm db:migrate`", text)
         self.assertIn("run in this order: docker compose up -d db, then pnpm db:migrate", text)
         self.assertNotIn("package.json", text)
+
+    def test_the_ask_is_one_short_line(self):
+        self.failed("pnpm test")
+        for step in ("docker compose up -d db", "pnpm db:migrate", "pnpm db:seed"):
+            self.ok(step)
+        self.ok("pnpm test")
+        text = self.ask()
+        self.assertNotIn("\n", text)
+        self.assertLessEqual(len(text), 300)
+        self.assertIn("once add --kind lesson 'Before pnpm test, run in this order: docker compose up -d db, then "
+                      "pnpm db:migrate, then pnpm db:seed' --why \"<the real error, one line>\" --source 'failed command, key ", text)
+        self.assertLess(text.index("once add"), 60)
+
+    def test_a_long_fix_lists_at_most_three_steps_and_stays_short(self):
+        self.failed("pnpm test")
+        for n in range(6):
+            self.ok("pnpm run prepare-the-environment-step-number-%d --with-a-long-flag" % n)
+        self.ok("pnpm test")
+        text = self.ask()
+        self.assertNotIn("\n", text)
+        self.assertLessEqual(len(text), 300)
+        self.assertIn("once add --kind lesson ", text)
+        self.assertLessEqual(text.count("prepare-the-environment"), 3)
+        self.ran = []
+        self.failed("pnpm lint")
+        self.ok("pnpm a")
+        self.ok("pnpm lint")
+        generic = self.ask(transcript_path="/nonexistent")
+        self.assertNotIn("\n", generic)
+        self.assertLessEqual(len(generic), 300)
 
     def test_a_read_is_never_a_fix_step(self):
         self.failed("pnpm test")
@@ -120,8 +147,7 @@ class Due(LessonCase):
         self.ok("pnpm db:up")
         self.ok("pnpm test")
         text = self.ask(transcript_path="/nonexistent/t.jsonl")
-        self.assertIn("after 1 other command ran", text)
-        self.assertIn('once add --kind lesson "<what to do before or instead', text)
+        self.assertIn('once add --kind lesson "<the commands that fixed it, in order>"', text)
         self.assertNotIn("pnpm", text)
 
     def test_piped_through_tail(self):
@@ -129,24 +155,21 @@ class Due(LessonCase):
         self.ok("pnpm db:up")
         self.ok("pnpm test 2>&1 | tail -5", "Tests  12 passed")
         text = self.ask()
-        self.assertIn("`pnpm test` failed", text)
-        self.assertIn("pnpm db:up", text)
+        self.assertIn("'Before pnpm test, run in this order: pnpm db:up'", text)
 
     def test_exit_code_hidden_by_an_echo(self):
         self.ok('cat scripts/db-up.sh; pnpm test; echo "exit=$?"', "docker compose up -d db\n%s\nexit=1" % ERR)
         self.ok("pnpm db:up")
         self.ok("pnpm test", "12 passed")
         text = self.ask()
-        self.assertIn("`pnpm test` failed", text)
-        self.assertIn("`pnpm db:up`", text)
+        self.assertIn("'Before pnpm test, run in this order: pnpm db:up'", text)
 
     def test_exit_code_hidden_by_a_fallback_and_an_echo(self):
         self.ok('pnpm test 2>&1 || sh scripts/test.sh; echo "exit=$?"', "%s\nexit=2" % ERR)
         self.ok("pnpm db:up")
         self.ok('pnpm test; echo "exit=$?"', "12 passed\nexit=0")
         text = self.ask()
-        self.assertIn("`pnpm test` failed", text)
-        self.assertIn("`pnpm db:up`", text)
+        self.assertIn("'Before pnpm test, run in this order: pnpm db:up'", text)
 
     def test_a_fix_inside_one_line(self):
         self.failed("pnpm test")
@@ -231,7 +254,7 @@ class Safety(LessonCase):
         self.assertTrue(text)
         self.assertNotIn(secret, text)
         self.assertNotIn("Hunter", text)
-        self.assertIn('"<what to do before or instead', text)     # a command with a secret is not echoed back
+        self.assertIn('"<the commands that fixed it, in order>"', text)     # a command with a secret is not echoed back
         kept = self.kept_text()
         self.assertNotIn(secret, kept)
         self.assertNotIn("Hunter", kept)

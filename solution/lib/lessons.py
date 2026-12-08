@@ -425,29 +425,20 @@ def stop_request(ctx):
     return None
 
 
+ASK_LIMIT = 300   # characters. The person sees the whole text, so it is one short line
+_HEAD = "once: a set-up fix worked. To keep it, run: "
+_WHY = '--why "<the real error, one line>"'
+
+
 def _ask(ctx, h, steps):
+    """One line: a few words, then the command, pre-filled with the commands that worked, in order."""
     texts = _texts(ctx, [h] + steps)
-    source = SOURCE % _mark(h)
+    source = "--source %s" % shlex.quote(SOURCE % _mark(h))
     failed = texts.get(h)
     known = [texts[s] for s in steps if s in texts]
     if failed and steps and len(known) == len(steps):
-        order = ", then ".join(known)
-        what = "Before %s, run in this order: %s" % (failed, order)
-        head = ("once: `%s` failed in this session and then worked, with no file edit in between. These commands "
-                "ran in between, in this order: %s." % (failed, " -> ".join("`%s`" % k for k in known)))
-        command = "once add --kind lesson %s --why \"<the real error, one line>\" --source %s" % (
-            shlex.quote(what), shlex.quote(source))
-    else:
-        head = ("once: a command failed in this session and then worked, with no file edit in between, after %d "
-                "other command%s ran." % (len(steps), "" if len(steps) == 1 else "s"))
-        command = ("once add --kind lesson \"<what to do before or instead: the commands that worked, in the order "
-                   "they ran>\" --why \"<the real error, one line>\" --source %s" % shlex.quote(source))
-    return (
-        "%s\n"
-        "- If those commands are what fixed it (a set-up step this project needs), record one lesson now, with the "
-        "fix as the commands that worked, in order. Then give your previous answer again, unchanged:\n"
-        "  %s\n"
-        "- Never put a password, key or token in it. Write the name of the variable.\n"
-        "- If it was not a set-up fix (a typo, a flaky run, a network or machine fault), record nothing and repeat "
-        "your previous answer unchanged." % (head, command)
-    )
+        what = "Before %s, run in this order: %s" % (failed, ", then ".join(known[-3:]))   # at most three steps
+        line = "%sonce add --kind lesson %s %s %s" % (_HEAD, shlex.quote(what), _WHY, source)
+        if len(line) <= ASK_LIMIT:
+            return line
+    return '%sonce add --kind lesson "<the commands that fixed it, in order>" %s %s' % (_HEAD, _WHY, source)
