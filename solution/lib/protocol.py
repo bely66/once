@@ -47,7 +47,7 @@ EXTRA = [
     ("C", "When the person says a blocked action is fine this once, run once override <id>; when they say the block is over, once end <id>. They confirm with yes or no. Never do it on your own idea."),
     ("B", 'When the person says a line in CLAUDE.md or a rules file is outdated, fix that line, never add a second one: once doc replace --file <file> --old "<the exact line>" --new "<the new line>", then record the fact. Fix only that line. Never edit CLAUDE.md by hand to remember something. If the person says no: once doc undo. A protected block (DO NOT EDIT) is never changed.'),
     ("L", 'When a command failed and you then found the fix, keep one lesson for it: once add --kind lesson "Before <failed command>: run <the commands that fixed it, in order>" --why "<the error>". A CLAUDE.md edit is not a lesson.'),
-    ("R", 'Dates: "last thursday", "yesterday", "3 days ago" go in --when as said; the command computes them. --until takes what the person waits for, in their words.'),
+    ("R", 'Dates: "last thursday", "yesterday", "3 days ago" go in --when as said; the command computes them. --until takes the end as said ("until Friday", "tomorrow", "Rana says otherwise"): a day becomes a date in code. A rule for a day or a period always gets --until.'),
     ("R", 'When a kept rule shapes your work, say so in one line: what, who, when, why. After a successful once add, end your reply with the one line it printed.'),
 ]
 

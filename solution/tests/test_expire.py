@@ -22,7 +22,12 @@ class Base(ProjectCase):
         args = ["add", text, "--why", "Dana's team is rewriting it", "--keep-both"] + list(more)
         if until:
             args += ["--until", until]
-        code, out = cli.run(args, self.root)
+        now = os.environ.get("ONCE_NOW")
+        os.environ["ONCE_NOW"] = "2025-01-01"   # made long ago, so a date in the past is a rule that has run out since
+        try:
+            code, out = cli.run(args, self.root)
+        finally:
+            os.environ["ONCE_NOW"] = now
         self.assertEqual(code, 0, out)
         return [e for e in store.load_all(self.root)[0] if e["what"] == text][-1]
 
@@ -494,7 +499,13 @@ class NoGit(unittest.TestCase):
             os.environ.pop("CLAUDE_PROJECT_DIR", None)
             root = os.path.join(base, "proj")
             os.makedirs(root)
+            _now = os.environ.get("ONCE_NOW")
+            os.environ["ONCE_NOW"] = "2025-01-01"
             cli.run(["add", "Freeze", "--until", "date:2026-12-01"], root)
+            if _now is None:
+                os.environ.pop("ONCE_NOW", None)
+            else:
+                os.environ["ONCE_NOW"] = _now
             cli.run(["add", "Wait for the branch", "--until", "branch:redesign"], root)
             cli.run(["add", "Wait for the tag", "--until", "tag:v1"], root)
             ctx = hooks.Ctx("UserPromptSubmit", {"cwd": root, "session_id": "s"})

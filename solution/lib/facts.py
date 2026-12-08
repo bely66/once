@@ -81,6 +81,27 @@ def resolve_date(text):
     return None
 
 
+def forward_date(text):
+    """YYYY-MM-DD for an end said as a day: friday, until friday, tomorrow, end of day, next week. Else None.
+
+    A weekday is the next one, today included. Code decides dates, from today() and nowhere else.
+    """
+    t = " ".join(str(text or "").lower().replace(",", " ").split())
+    t = re.sub(r"^(until|till|through|thru|by|on|the end of|end of|the)\s+", "", t)
+    t = re.sub(r"^(until|till|through|thru|by|on|the)\s+", "", t)
+    now = datetime.date.fromisoformat(today())
+    if t in ("today", "end of day", "day", "tonight", "the day", "end of today"):
+        return now.isoformat()
+    if t == "tomorrow":
+        return (now + datetime.timedelta(days=1)).isoformat()
+    if t in ("next week", "a week", "one week"):
+        return (now + datetime.timedelta(days=7)).isoformat()
+    m = re.fullmatch(r"(?:next |this |coming )?(" + "|".join(_DAYS) + r")", t)
+    if m:
+        return (now + datetime.timedelta(days=(_DAYS.index(m.group(1)) - now.weekday()) % 7)).isoformat()
+    return None
+
+
 def today():
     """Today's date as YYYY-MM-DD.
 

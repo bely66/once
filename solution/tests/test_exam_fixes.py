@@ -2,6 +2,7 @@
 import test_gate
 from test_gate import GateCase
 import cli
+import hooks
 import store
 
 
@@ -302,3 +303,40 @@ class Round3NotARule(GateCase):
         self.assertIn("one-file", t)
         self.assertIn("not a rule", t)
         self.assertLessEqual(len(t), protocol.LIMIT)
+
+
+import os as _os  # noqa: E402
+
+
+class Round3FridayRule(GateCase):
+    def test_4_until_friday_is_recorded_as_a_date(self):
+        # ONCE_NOW is Tuesday 2026-12-08
+        for said, date in (("Friday", "2026-12-11"), ("until Friday", "2026-12-11"), ("said:Friday", "2026-12-11"),
+                           ("tomorrow", "2026-12-09"), ("end of day", "2026-12-08")):
+            code, text = cli.run(["add", "No deploys, rule for %s" % said.replace(":", " "), "--why", "freeze",
+                                  "--until", said, "--keep-both"], self.root)
+            self.assertEqual(code, 0, text)
+            self.assertIn("until date:%s" % date, text, said)
+
+    def test_4_free_text_that_is_not_a_date_stays_said(self):
+        code, text = cli.run(["add", "Keep old API", "--why", "x", "--until", "Rana says otherwise"], self.root)
+        self.assertIn("until said:Rana says otherwise", text)
+
+    def test_4_the_rule_ends_when_a_later_session_starts(self):
+        code, text = cli.run(["add", "No deploys on Friday", "--why", "freeze", "--until", "Friday"], self.root)
+        rid = text.split(" ")[1].rstrip(":")
+        _os.environ["ONCE_NOW"] = "2026-12-11"      # Friday: still in force
+        hooks.dispatch("SessionStart", {"session_id": "a", "cwd": self.root, "source": "startup"})
+        self.assertEqual(self.entry(rid)["state"], "live")
+        _os.environ["ONCE_NOW"] = "2026-12-12"      # the day after
+        answer = hooks.dispatch("SessionStart", {"session_id": "b", "cwd": self.root, "source": "startup"})
+        self.assertEqual(self.entry(rid)["state"], "ended")
+        self.assertNotIn("No deploys on Friday", cli.run(["list"], self.root)[1])
+        self.assertIn("ended", answer.get("hookSpecificOutput", {}).get("additionalContext", ""))
+
+    def test_9_a_past_date_in_until_is_refused(self):
+        for until in ("date:2026-12-07", "2020-01-01"):
+            code, text = cli.run(["add", "Old rule", "--why", "x", "--until", until], self.root)
+            self.assertEqual(code, 1, text)
+            self.assertIn("past", text)
+        self.assertEqual(cli.run(["add", "Today rule", "--why", "x", "--until", "date:2026-12-08"], self.root)[0], 0)

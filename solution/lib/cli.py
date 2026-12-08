@@ -192,6 +192,13 @@ def cmd_add(args, root):
     if not when:
         raise Refused("--when needs a date: YYYY-MM-DD, yesterday, last thursday, 3 days ago. Today is %s" % facts.today())
     until_kind, until_value = store.parse_until(a.until)
+    if until_kind == "said" and not a.until_said:
+        day = until_value if re.fullmatch(r"\d{4}-\d{2}-\d{2}", until_value) else facts.forward_date(until_value)
+        if day:   # "until Friday" is a day, and the end is checked by code, not remembered by the model
+            until_kind, until_value = "date", day
+    if until_kind == "date" and until_value < facts.today():
+        raise Refused("--until date:%s is in the past (today is %s), so the rule would end at once. Give a date from today on, "
+                      "or the day as said, such as --until Friday" % (until_value, facts.today()))
     if until_kind == "said" and not a.until_said and _CHECKABLE.search(until_value):
         raise Refused(
             "a said: condition never ends by itself, and this one names a branch, a tag or a date, which once can "
