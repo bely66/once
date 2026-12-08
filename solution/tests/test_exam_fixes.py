@@ -424,3 +424,40 @@ class Round3DeadLine(GateCase):
         line = [l for l in protocol.text().splitlines() if "once doc replace" in l][0]
         self.assertIn("same turn", line)
         self.assertIn("does not exist", line)
+
+
+class Round3ColdEntry(GateCase):
+    QUESTIONS = ("**What:**", "**Who decided:**", "**When:**", "**Why:**", "**Came from:**", "**Applies to:**",
+                 "**In force:**", "**Ends when:**")
+
+    def body(self, entry):
+        return store.render(entry).split("\n---\n", 1)[1]
+
+    def test_8_every_entry_answers_the_eight_questions_in_its_own_text(self):
+        cli.run(["add", "Minified themes are not committed", "--who", "Marta (with Dana)"], self.root)
+        cli.run(["add", "Freeze deploys", "--why", "release week", "--until", "Friday", "--paths", "deploy/**"], self.root)
+        cli.run(["add", "Use pnpm", "--why", "one lockfile"], self.root)
+        rid = self.rule("Never force-push", block_cmds=["git push --force"], state="blocking")
+        entries = store.load_all(self.root)[0]
+        self.assertEqual(len(entries), 4)
+        for e in entries:
+            body = self.body(e)
+            for q in self.QUESTIONS:
+                self.assertIn(q, body, "%s lacks %s" % (e["id"], q))
+            for line in body.splitlines():
+                if line.startswith("- **"):
+                    self.assertTrue(line.split(":**", 1)[1].strip(), "empty answer: " + line)
+
+    def test_8_the_answers_are_plain(self):
+        cli.run(["add", "Freeze deploys", "--until", "Friday"], self.root)
+        body = self.body(store.load_all(self.root)[0][0])
+        self.assertIn("**Why:** not stated", body)
+        self.assertIn("**In force:** yes", body)
+        self.assertIn("**Ends when:** date:2026-12-11", body)
+        cli.run(["add", "Use pnpm"], self.root)
+        body = self.body([e for e in store.load_all(self.root)[0] if e["what"] == "Use pnpm"][0])
+        self.assertIn("**Ends when:** no end condition", body)
+        self.assertIn("**Came from:** session", body)
+        ended = store.find(self.root, "pnpm")
+        store.end(self.root, ended, "dropped it")
+        self.assertIn("**In force:** no, it is ended", self.body(store.find(self.root, "pnpm")))

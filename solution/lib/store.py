@@ -131,13 +131,19 @@ def render(entry):
     lines.append("")
     lines.append("# %s" % _one_line(entry.get("what")))
     lines.append("")
-    lines.append("- **Why:** %s" % _one_line(entry.get("why")))
-    lines.append("- **Who, when:** %s, %s" % (_one_line(entry.get("who")), _one_line(entry.get("when"))))
-    lines.append("- **Came from:** %s (%s)" % (_one_line(entry.get("source")), _one_line(entry.get("role"))))
-    lines.append("- **Applies to:** %s" % _one_line(entry.get("scope")))
-    if entry.get("until"):
-        lines.append("- **Ends when:** %s" % _one_line(entry.get("until")))
-    lines.append("- **State:** %s" % _one_line(entry.get("state")))
+    # The eight answers, always, so an entry read alone says what, who, when, why, where from, where, in force or not, until when.
+    state_ = entry.get("state")
+    in_force = {"live": "yes", "blocking": "yes, and actions that break it are denied"}.get(
+        state_, "no, it is %s" % _one_line(state_))
+    until = _one_line(entry.get("until")) or "no end condition"
+    lines.append("- **What:** %s" % _one_line(entry.get("what")))
+    lines.append("- **Who decided:** %s" % (_one_line(entry.get("who")) or "not stated"))
+    lines.append("- **When:** %s" % (_one_line(entry.get("when")) or "not stated"))
+    lines.append("- **Why:** %s" % (_one_line(entry.get("why")) or "not stated"))
+    lines.append("- **Came from:** %s (%s)" % (_one_line(entry.get("source")) or "not stated", _one_line(entry.get("role")) or "person"))
+    lines.append("- **Applies to:** %s" % (_one_line(entry.get("scope")) or "whole project"))
+    lines.append("- **In force:** %s" % in_force)
+    lines.append("- **Ends when:** %s" % until)
     lines.append("")
     return "\n".join(lines)
 
