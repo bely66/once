@@ -307,6 +307,8 @@ def _line(entry):
     bits.append("applies to: %s" % (_one_line(entry.get("scope"), 120) or "whole project"))
     if entry.get("until"):
         bits.append("until %s" % _one_line(entry["until"], 120))
+    if entry.get("role") == "third-party":
+        bits.append("passed on by the person, not decided by them (%s)" % _one_line(entry.get("source"), 120))
     if entry.get("state") != "live":
         bits.append(str(entry.get("state")))
     return "- %s: %s | why: %s | %s" % (entry["id"], _one_line(entry.get("what"), 700), _one_line(entry.get("why"), 200),

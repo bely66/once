@@ -62,7 +62,7 @@ class Add(ProjectCase):
     def test_pasted_text_has_another_role(self):
         self.run_once("add", "No new dependencies without an OK", "--who", "Marta", "--pasted")
         e = store.load_all(self.root)[0][0]
-        self.assertEqual((e["role"], e["source"], e["who"]), ("third-party", "pasted message", "Marta"))
+        self.assertEqual((e["role"], e["source"], e["who"]), ("third-party", "pasted message: decided by Marta, passed on by Rana", "Marta"))
 
     def test_env_value_is_replaced_and_the_rest_is_kept(self):
         code, text = self.run_once("add", "The db password %s changes monthly" % DB_PASS, "--why", "audit")

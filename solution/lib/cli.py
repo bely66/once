@@ -199,19 +199,24 @@ def cmd_add(args, root):
     scope = a.scope.strip()
     if not scope:
         parts = []
-        if paths:
-            parts.append("paths %s" % ", ".join(paths))
         if tasks:
-            parts.append("task %s" % ", ".join(tasks))
-        scope = "; ".join(parts) or "whole project"
+            parts.append("when doing %s" % ", ".join(tasks))
+        parts.append(("paths %s" % ", ".join(paths)) if paths else "whole project")
+        scope = ", ".join(parts)
 
+    who = a.who.strip() or (LESSON_WHO if kind == "lesson" else (
+        "someone else, not named" if role == "third-party" else facts.person(root)))
+    source = a.source.strip() or "session"
+    if role == "third-party" and source in ("session", "pasted message"):
+        # Built here, from the facts, and not from the agent's wording: who decided, and that it came through the person.
+        source = "pasted message: decided by %s, passed on by %s" % (who, facts.person(root))
     entry = store.new_entry(
         kind=kind,
         what=what,
         why=a.why.strip() or "not stated",
-        who=a.who.strip() or (LESSON_WHO if kind == "lesson" else facts.person(root)),
+        who=who,
         when=when,
-        source=("pasted message" if role == "third-party" and a.source.strip() == "session" else a.source.strip() or "session"),
+        source=source,
         role=role,
         scope=scope,
         paths=paths,
@@ -257,6 +262,11 @@ def cmd_add(args, root):
         line += " | replaced %s" % old["id"]
     if any(f["kind"] == "secret" for f in findings):
         line += " | a secret value was left out and only its name was kept"
+    if not old and kind != "lesson":
+        near = store.same_subject(entries, entry["what"], skip=(entry["id"],))
+        if near:
+            line += (' | also kept on this subject: %s "%s". If the new text replaces it, run: once end %s --why "replaced by %s"'
+                     % (near["id"], _short(near["what"], 60), near["id"], entry["id"]))
     return 0, line
 
 

@@ -461,25 +461,62 @@ def same_text(entries, what):
     return None
 
 
+_STOP = set("a an the and or of to in on for with is are be we you it its this that should must shall will "
+            "always use using please every each all any when then so as at by from into our their".split())
+
+
+def _stem(word):
+    for tail in ("ing", "es", "s", "ed"):
+        if word.endswith(tail) and len(word) - len(tail) >= 4:
+            return word[: -len(tail)]
+    return word
+
+
+def content_words(text):
+    """The words that carry the meaning: no filler, light stemming, a hyphen splits a word."""
+    return set(_stem(w) for w in normalize(text).split() if w not in _STOP and len(w) > 1)
+
+
+def _score(a, b):
+    """How much two texts say the same: the words as written, or the words that carry the meaning."""
+    wa, wb = words(a), words(b)
+    if not wa or not wb:
+        return 0.0
+    best = len(wa & wb) / float(len(wa | wb))
+    ca, cb = content_words(a), content_words(b)
+    shared = len(ca & cb)
+    if shared >= 2 and shared >= 0.5 * min(len(ca), len(cb)):
+        best = max(best, 0.7)   # two meaning words, and half of the shorter text: the same rule said another way
+    return best
+
+
 def similar(entries, what, threshold=0.7):
-    """Active entries that share most of their words with `what`, closest first.
+    """Active entries that say much the same as `what`, closest first.
 
     A reversed decision uses the same words in another order, so this is a
     reason to ask, never a reason to drop the new text.
     """
-    target = words(what)
     scored = []
     for entry in entries:
-        if not is_active(entry):
-            continue
-        other = words(entry["what"])
-        if not target or not other:
-            continue
-        score = len(target & other) / float(len(target | other))
-        if score >= threshold:
-            scored.append((score, entry))
+        if is_active(entry):
+            score = _score(what, entry["what"])
+            if score >= threshold:
+                scored.append((score, entry))
     scored.sort(key=lambda pair: -pair[0])
     return [entry for _, entry in scored]
+
+
+def same_subject(entries, what, skip=()):
+    """The active entry that shares a meaning word with `what` (a longer one), for a hint. Closest first, or None."""
+    mine = set(w for w in content_words(what) if len(w) >= 5)
+    best, top = None, 0
+    for entry in entries:
+        if not is_active(entry) or entry.get("id") in skip or entry.get("kind") == "lesson":
+            continue
+        n = len(mine & content_words(entry["what"]))
+        if n > top:
+            best, top = entry, n
+    return best
 
 
 def parse_until(text):

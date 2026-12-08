@@ -163,3 +163,58 @@ class SetupLesson(GateCase):
         answer = run("PostToolUse", "pytest", tool_response={"stdout": "5 passed", "stderr": ""})
         text = self.context(answer)
         self.assertIn("Before pytest, run in this order: pip install -r requirements/dev.txt", text)
+
+
+class SameRuleOtherWords(GateCase):
+    def add(self, what, *more):
+        return cli.run(["add", what, "--why", "changelog"] + list(more), self.root)
+
+    def test_one_rule_in_three_wordings_is_one_entry(self):
+        self.assertEqual(self.add("Use conventional commits for every commit")[0], 0)
+        for other in ("Commit messages must follow the conventional commits format",
+                      "We should write commits in conventional-commit style"):
+            code, text = self.add(other)
+            self.assertEqual(code, 1, text)
+            self.assertIn("--replaces", text)
+            self.assertIn("--keep-both", text)
+        self.assertEqual(len(store.load_all(self.root)[0]), 1)
+
+    def test_a_new_style_on_the_same_subject_names_the_old_rule_and_how_to_end_it(self):
+        self.add("Use conventional commits for every commit")
+        code, text = self.add("Commit messages are imperative, no prefix")
+        self.assertEqual(code, 0, text)
+        self.assertIn("once end 2026-12-08-use-conventional-commits-for-every-commit", text)
+
+    def test_replaces_leaves_one_rule_in_force_and_keeps_the_history(self):
+        self.add("Use conventional commits for every commit")
+        code, text = self.add("Commit messages are imperative, no prefix",
+                              "--replaces", "2026-12-08-use-conventional-commits-for-every-commit")
+        self.assertEqual(code, 0, text)
+        live = [e for e in store.load_all(self.root)[0] if store.is_active(e)]
+        self.assertEqual(len(live), 1)
+        old = store.find(self.root, "2026-12-08-use-conventional-commits-for-every-commit")
+        self.assertEqual(old["state"], "replaced")
+
+    def test_an_ended_rule_is_not_delivered_or_listed(self):
+        self.add("Freeze deploys on Friday", "--until", "Rana says otherwise")
+        code, text = cli.run(["end", "friday", "--why", "the Friday rule is over"], self.root)
+        self.assertEqual(code, 0, text)
+        self.assertNotIn("Freeze", cli.run(["list"], self.root)[1])
+
+
+class PassedOn(GateCase):
+    def test_who_decided_and_that_it_came_through_the_person_are_both_kept(self):
+        code, text = cli.run(["add", "Deprecate old endpoints with a Sunset header", "--who", "Dana", "--pasted",
+                              "--task", "deprecation"], self.root)
+        self.assertEqual(code, 0, text)
+        e = store.load_all(self.root)[0][0]
+        self.assertEqual((e["who"], e["role"]), ("Dana", "third-party"))
+        self.assertIn("decided by Dana, passed on by Rana", e["source"])
+        self.assertEqual((e["why"], e["scope"]), ("not stated", "when doing deprecation, whole project"))
+        import deliver
+        self.assertIn("passed on by the person", deliver._line(e))
+
+    def test_a_pasted_decision_without_a_name_is_still_kept(self):
+        code, text = cli.run(["add", "Ship on Mondays", "--pasted"], self.root)
+        self.assertEqual(code, 0, text)
+        self.assertIn("someone else, not named", text)
