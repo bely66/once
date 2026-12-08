@@ -595,25 +595,90 @@ def _stale_note(root, rel, text):
     return "".join(" Line %d is outdated: %s. To fix it: %s" % (f["n"], f["fact"], f["fix"]) for f in found)
 
 
+_COMPLAINT = re.compile(r"outdated|out of date|wrong|stale|dead|does not exist|doesn't exist|doesnt exist|not exist|no longer|"
+                        r"not true|isn't true|broken|incorrect|obsolete|fails", re.IGNORECASE)
+_ABOUT_FILE = re.compile(r"claude\.md|agents\.md|instruction|rules file|\bthe line\b|\bthat line\b|\bthis line\b", re.IGNORECASE)
+
+
+def _scripts(root):
+    """The package scripts and make targets that exist, so a dead line can be given a command that works."""
+    out = []
+    try:
+        with open(os.path.join(root, "package.json"), "r", encoding="utf-8") as f:
+            scripts = json.load(f).get("scripts")
+        if isinstance(scripts, dict):
+            out += ["npm run %s" % k for k in list(scripts)[:12]]
+    except (OSError, ValueError, AttributeError):
+        pass
+    try:
+        with open(os.path.join(root, "Makefile"), "r", encoding="utf-8", errors="replace") as f:
+            out += ["make %s" % t for t in re.findall(r"^([A-Za-z][\w.-]*):(?!=)", f.read(MAX_BYTES), re.MULTILINE)[:12]]
+    except OSError:
+        pass
+    return out
+
+
+def _dead_lines(root, files=None):
+    """Stale lines of the instruction files: dicts with file, n, cmd, fact, fix."""
+    import expire
+    out = []
+    for rel in (files or instruction_files(root))[:6]:
+        try:
+            text, _ = _load(root, rel)
+            for f in expire.stale_lines(root, rel, text):
+                m = re.search(r"it runs `([^`]+)`", f["fact"])
+                out.append(dict(f, cmd=m.group(1) if m else ""))
+        except Exception:
+            continue
+    return out
+
+
 def on_prompt(ctx):
-    """The person mentions a command that a line of an instruction file names and the project does not have."""
-    prompt = str((ctx.data or {}).get("prompt") or "") if hasattr(ctx, "data") else ""
+    """The person says an instruction line is wrong, or names a command it holds that the project does not have.
+
+    The agent is told, with the command to run in this turn. The Stop net asks again if the line is still there.
+    """
+    prompt = str(ctx.data.get("prompt") or "")
     if not prompt or len(prompt) > 4000:
         return None
     try:
-        import expire
-        out = []
-        for rel in instruction_files(ctx.root)[:6]:
-            _, lines = _load(ctx.root, rel)
-            text = "".join(lines)
-            for f in expire.stale_lines(ctx.root, rel, text):
-                m = re.search(r"it runs `([^`]+)`", f["fact"])
-                if m and m.group(1) in prompt:
-                    out.append("once: line %d of %s names `%s`, and that is not true now: %s. To fix it: %s"
-                               % (f["n"], rel, m.group(1), f["fact"], f["fix"]))
-        return {"context": "\n".join(out[:3])} if out else None
+        dead = _dead_lines(ctx.root)
+        if not dead:
+            return None
+        named = [d for d in dead if d["cmd"] and d["cmd"] in prompt]
+        found = named or ([d for d in dead][:3] if _COMPLAINT.search(prompt) and _ABOUT_FILE.search(prompt) else [])
+        if not found:
+            return None
+        found = found[:3]
+        have = _scripts(ctx.root)
+        lines = []
+        for d in found:
+            lines.append("line %d of %s: %s. Run: %s" % (d["n"], d["file"], d["fact"], d["fix"]))
+        text = ("once: the person says an instruction line is wrong, and the project agrees. In this turn, before you answer, fix "
+                "that line, and only that line. " + " | ".join(lines) +
+                (". Commands that exist here: %s. Put one of them in the new line; if none fits, run once doc remove instead"
+                 % ", ".join(have[:10]) if have else "") + ". Then record the fact with once add.")
+        ctx.st.set("doc_due", [{"file": d["file"], "cmd": d["cmd"]} for d in found])
+        return {"context": text}
     except Exception:
         return None
+
+
+def stop_request(ctx):
+    """At Stop: the person said a line was wrong and it is still there. Once."""
+    try:
+        due = ctx.st.get("doc_due")
+        if not due or not isinstance(due, list):
+            return None
+        ctx.st.set("doc_due", [])
+        for item in due:
+            for d in _dead_lines(ctx.root, [item.get("file")]):
+                if d["cmd"] == item.get("cmd"):
+                    return ("the person said line %d of %s is wrong, and it is still there. Run now: %s  (give the line a "
+                            "command that works: %s)" % (d["n"], d["file"], d["fix"], ", ".join(_scripts(ctx.root)[:8]) or "none found"))
+    except Exception:
+        return None
+    return None
 
 
 COMMANDS = {"replace": cmd_replace, "remove": cmd_remove, "add": cmd_add, "undo": cmd_undo, "check": cmd_check}

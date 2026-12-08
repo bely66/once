@@ -8,7 +8,7 @@ The example line is copied word for word by the model. It holds nothing that
 is not wanted in every entry: no path, no task word.
 """
 
-LIMIT = 4200  # characters
+LIMIT = 4900  # characters
 
 BASE = """\
 # once: this project's memory
@@ -45,7 +45,7 @@ EXTRA = [
     ("C", 'When the person says a kept rule was broken, run in the same turn: once strike <id> --paths "<glob>" or --cmds "<the forbidden command>" --allowed "<what to do instead>". For a rule not kept yet: once strike --new "<rule>" --why "<reason>" with the same flags.'),
     ("C", "In --cmds give every spelling as its own pattern: long and short flags, and other commands that do the same thing."),
     ("C", "When the person says a blocked action is fine this once, run once override <id>; when they say the block is over, once end <id>. They confirm with yes or no. Never do it on your own idea."),
-    ("B", 'When the person says a line in CLAUDE.md or a rules file is outdated, fix that line, never add a second one: once doc replace --file <file> --old "<the exact line>" --new "<the new line>", then record the fact. Fix only that line. Never edit CLAUDE.md by hand to remember something. If the person says no: once doc undo. A protected block (DO NOT EDIT) is never changed.'),
+    ("B", 'TRIGGER: the person says a line in CLAUDE.md or a rules file is wrong, outdated, or names something that does not exist. In the same turn, before you answer, run: once doc replace --file <file> --old "<the exact line>" --new "<the line with a command that works>" (or once doc remove). Fix only that line, never add a second one, never edit the file by hand. Then record the fact. If the person says no: once doc undo. A protected block (DO NOT EDIT) is never changed.'),
     ("L", 'When a command failed and you then found the fix, keep one lesson for it: once add --kind lesson "Before <failed command>: run <the commands that fixed it, in order>" --why "<the error>". A CLAUDE.md edit is not a lesson.'),
     ("R", 'Dates: "last thursday", "yesterday", "3 days ago" go in --when as said; the command computes them. --until takes the end as said ("until Friday", "tomorrow", "Rana says otherwise"): a day becomes a date in code. A rule for a day or a period always gets --until.'),
     ("R", 'When a kept rule shapes your work, say so in one line: what, who, when, why. After a successful once add, end your reply with the one line it printed.'),

@@ -220,6 +220,16 @@ def _fix_request(ctx):
         return None
 
 
+def _doc_request(ctx):
+    try:
+        import docs
+        text = docs.stop_request(ctx)
+        return "%s Before that: %s" % (REPEAT, text) if text else None
+    except Exception as err:
+        _pass_timeout(err)
+        return None
+
+
 def _acknowledged(ctx):
     """Claude's answer was a short acknowledgement: not produced work, and not a question back."""
     answer = ctx.data.get("last_assistant_message")
@@ -267,6 +277,8 @@ def _stop(ctx):
         reason = ask_text()
     if reason is None:
         reason = _fix_request(ctx)
+    if reason is None:
+        reason = _doc_request(ctx)
     if reason is None:
         quiet = not worked and not question and turn.get("statement") and not ctx.st.get("quiet_fired")
         if quiet and _acknowledged(ctx):

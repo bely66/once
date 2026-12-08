@@ -376,3 +376,51 @@ class Round3PassedOn(GateCase):
             self.assertEqual(code, 0, text)
             self.assertNotIn("came from", text)
         self.assertTrue(all(e["role"] == "person" for e in store.load_all(self.root)[0]))
+
+
+DOCS_CLAUDE = """# Project
+
+Build the docs with `npm run docs` before a release.
+Tests run with `npm test`.
+"""
+
+
+class Round3DeadLine(GateCase):
+    TRACKED = dict(GateCase.TRACKED, **{"CLAUDE.md": DOCS_CLAUDE,
+                                        "package.json": '{"scripts": {"test": "jest", "build:docs": "typedoc"}}\n'})
+
+    def prompt(self, text, sid="d1"):
+        return hooks.dispatch("UserPromptSubmit", {"session_id": sid, "cwd": self.root, "permission_mode": "default",
+                                                   "prompt": text})
+
+    def stop(self, sid="d1"):
+        return hooks.dispatch("Stop", {"session_id": sid, "cwd": self.root, "permission_mode": "default",
+                                       "last_assistant_message": "Done."})
+
+    def test_7_the_person_says_the_line_is_wrong_and_gets_the_command_to_run_now(self):
+        answer = self.prompt("npm run docs does not exist, that line in CLAUDE.md is wrong")
+        text = self.context(answer)
+        self.assertIn("In this turn", text)
+        self.assertIn("once doc replace", text)
+        self.assertIn("build:docs", text)               # the scripts that do exist are named
+
+    def test_7_without_naming_the_command_a_complaint_still_finds_the_dead_line(self):
+        text = self.context(self.prompt("the docs line in CLAUDE.md is outdated, fix it"))
+        self.assertIn("line 3 of CLAUDE.md", text)
+        self.assertIn("build:docs", text)
+
+    def test_7_the_stop_net_asks_while_the_line_is_still_there_and_not_after(self):
+        self.prompt("npm run docs does not exist, that line is wrong")
+        out = str(self.stop())
+        self.assertIn("once doc replace", out)
+        code, text = cli.run(["doc", "replace", "--file", "CLAUDE.md", "--old",
+                              "Build the docs with `npm run docs` before a release.", "--new",
+                              "Build the docs with `npm run build:docs` before a release."], self.root)
+        self.assertEqual(code, 0, text)
+        self.assertNotIn("once doc replace", str(self.stop()))
+
+    def test_7_the_sheet_line_is_a_trigger(self):
+        import protocol
+        line = [l for l in protocol.text().splitlines() if "once doc replace" in l][0]
+        self.assertIn("same turn", line)
+        self.assertIn("does not exist", line)
