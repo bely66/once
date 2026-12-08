@@ -246,7 +246,11 @@ def cmd_help(args, root):
         "once add \"<text>\" --why \"<reason>\" [--who <name>] [--when <YYYY-MM-DD it was agreed>] [--kind decision|rule|lesson] [--paths <glob>] "
         "[--task <word>] [--until branch:<name>|tag:<name>|date:<YYYY-MM-DD>|gone:<path>|said:<text>] "
         "[--pasted] [--replaces <id>]\n"
-        "once list [--all] | once show <id> | once end <id> --why \"...\" | once forget <id>"
+        "once list [--all] | once show <id> | once end <id> --why \"...\" | once forget <id>\n"
+        "once strike <id> [--paths <glob>] [--cmds \"<command>\"] [--allowed \"<what to do instead>\"] "
+        "(the person says a rule was broken) | once strike --new \"<rule>\" --why \"...\" | once block <id>\n"
+        "once override <id> --why \"<the person's words>\" | once unblock <id> --why \"...\" (only when the person asks)\n"
+        "once doc replace --file <file> --old \"<exact line>\" --new \"<line>\" | once doc remove | add | undo | check"
     )
 
 

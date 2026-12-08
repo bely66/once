@@ -36,7 +36,6 @@ HANDLERS = {
     "SessionStart": [
         "hooks:core_session_start",
         "expire:on_session_start",
-        "lessons:on_session_start",
         "deliver:on_session_start",
     ],
     "UserPromptSubmit": [
@@ -80,7 +79,8 @@ class Ctx(object):
     def __init__(self, event, data):
         self.event = event
         self.data = data if isinstance(data, dict) else {}
-        self.cwd = self.data.get("cwd") or os.getcwd()
+        cwd = self.data.get("cwd")
+        self.cwd = cwd if isinstance(cwd, str) and cwd else os.getcwd()
         self.root = facts.project_root(self.cwd)
         self.session_id = self.data.get("session_id") or "no-session"
         self.permission_mode = self.data.get("permission_mode") or "default"
@@ -102,8 +102,8 @@ class Ctx(object):
         return facts.person(self.root)
 
 
-class _Timeout(Exception):
-    pass
+class _Timeout(BaseException):
+    """The time budget ran out. Not an Exception, so no handler's own `except Exception` can swallow it."""
 
 
 def _on_alarm(signum, frame):
@@ -287,13 +287,44 @@ def _put_command_on_path(ctx):
         pass
 
 
+# Commands that lift a block. Only the person may run them, so they always go
+# through the normal permission prompt.
+PERSON_ONLY = ("override", "unblock")
+
+
+def _expands(command):
+    """True when the shell would expand something in the command: a `$` or a backtick outside single quotes."""
+    quote = ""
+    i = 0
+    while i < len(command):
+        ch = command[i]
+        if quote == "'":
+            if ch == "'":
+                quote = ""
+        elif ch == "\\" and i + 1 < len(command):
+            i += 1  # an escaped character, outside single quotes
+            if command[i] in "$`" and quote == '"':
+                pass  # \$ and \` inside double quotes are literal
+        elif ch in "$`":
+            return True
+        elif quote == '"':
+            if ch == '"':
+                quote = ""
+        elif ch in "'\"":
+            quote = ch
+        i += 1
+    return False
+
+
 def is_plain_once(command):
     """True for a single `once ...` command with nothing chained, piped, redirected or expanded.
 
-    Only such a call is allowed without a permission prompt.
+    Only such a call is allowed without a permission prompt. Text inside single
+    quotes is data: a backtick or a `$` there is fine. A command that lifts a
+    block is never allowed here.
     """
     command = str(command or "").strip()
-    if not command or "\n" in command or "`" in command or "$" in command:
+    if not command or "\n" in command or _expands(command):
         return False
     try:
         lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
@@ -306,6 +337,8 @@ def is_plain_once(command):
     for token in tokens:
         if token and all(ch in "();<>|&" for ch in token):
             return False
+    if len(tokens) > 1 and tokens[1] in PERSON_ONLY:
+        return False
     first = tokens[0]
     if first == "once":
         return True

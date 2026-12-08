@@ -218,11 +218,25 @@ def redact(text, root):
         return MARK % "unscanned", [{"kind": "secret", "name": "unscanned"}]
 
 
+MAX_TOKEN = 400  # characters with no space. Longer is a blob (a key, an encoded file), never prose.
+_LONG_TOKEN = re.compile(r"\S{%d,}" % (MAX_TOKEN + 1))
+
+
 def _redact(text, root):
     findings = []
 
     def note(kind, name):
         findings.append({"kind": kind, "name": name})
+
+    # A private key block spans lines, so it goes first. Then any very long
+    # token is masked whole: it is never something to remember, and it would
+    # make the patterns below slow.
+    text, n = _SHAPES[0][1].subn(MARK % _SHAPES[0][0], text)
+    if n:
+        note("secret", _SHAPES[0][0])
+    text, n = _LONG_TOKEN.subn(MARK % "long-value", text)
+    if n:
+        note("secret", "long-value")
 
     # Layer 2 first: the variable name is the most useful replacement.
     for name, value in env_values(root):

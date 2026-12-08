@@ -36,7 +36,13 @@ When the person says an entry is over: once end <id> --why "<what happened>". Wh
 """
 
 # Sentences from the tracks, added by the core's author. Each is (track, text).
-EXTRA = []
+EXTRA = [
+    ("A", "An entry for one folder or one kind of task is not listed here. It is shown when the work gets there: apply it then."),
+    ("A", "If a check at the end of a turn asks whether something was missed and nothing was, repeat your previous answer unchanged."),
+    ("C", 'When the person says a kept rule was broken, run in the same turn: once strike <id> --paths "<glob>" or --cmds "<the forbidden command>" --allowed "<what to do instead>". For a rule not kept yet: once strike --new "<rule>" --why "<reason>" with the same flags.'),
+    ("C", "In --cmds give every spelling as its own pattern: long and short flags, and other commands that do the same thing."),
+    ("B", 'When the person says a line in CLAUDE.md or a rules file is outdated, fix that line, never add a second one: once doc replace --file <file> --old "<the exact line>" --new "<the new line>". Also: once doc remove, add, undo, check.'),
+]
 
 
 def text():

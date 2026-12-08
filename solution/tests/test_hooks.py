@@ -71,6 +71,46 @@ class Dispatch(ProjectCase):
             self.assertEqual(answer, {}, command)
         self.assertEqual(self.fire("PreToolUse", tool_name="Write", tool_input={"file_path": "once"}), {})
 
+    def test_text_in_single_quotes_is_data(self):
+        for command in ("once doc remove --file CLAUDE.md --line 'Run `pnpm jest` with $CI set'",
+                        "once add 'costs $5 per `seat`' --why x"):
+            answer = self.fire("PreToolUse", tool_name="Bash", tool_input={"command": command})
+            self.assertEqual(answer["hookSpecificOutput"]["permissionDecision"], "allow", command)
+        for command in ('once add "a `b`"', 'once add "cost is $HOME"', "once add 'a' `id`", "once add 'a'$(id)",
+                        "once add 'it'\\''s' $(id)"):
+            self.assertEqual(self.fire("PreToolUse", tool_name="Bash", tool_input={"command": command}), {}, command)
+
+    def test_lifting_a_block_always_goes_to_the_person(self):
+        for command in ("once override some-rule --why 'just this once'", "once unblock some-rule --why x"):
+            self.assertEqual(self.fire("PreToolUse", tool_name="Bash", tool_input={"command": command}), {}, command)
+
+    def test_a_timeout_passes_through_a_handler_that_catches_everything(self):
+        import time
+        old, old_budget = dict(hooks.HANDLERS), hooks.DEFAULT_BUDGET
+
+        def greedy(ctx):
+            try:
+                time.sleep(5)
+            except Exception:
+                time.sleep(5)
+
+        hooks.greedy = greedy
+        hooks.HANDLERS["Stop"] = ["hooks:greedy"]
+        hooks.DEFAULT_BUDGET = 0.2
+        try:
+            started = time.time()
+            self.assertEqual(self.fire("Stop"), {})
+            self.assertLess(time.time() - started, 2)
+        finally:
+            hooks.DEFAULT_BUDGET = old_budget
+            hooks.HANDLERS.clear()
+            hooks.HANDLERS.update(old)
+
+    def test_input_of_the_wrong_type_does_not_raise(self):
+        for data in ({"cwd": 5}, {"cwd": None, "tool_input": []}, {"session_id": {"a": 1}, "cwd": self.root}):
+            hooks.dispatch("UserPromptSubmit", data)
+            hooks.dispatch("PreToolUse", data)
+
     def test_a_handler_that_raises_is_skipped(self):
         old = dict(hooks.HANDLERS)
         hooks.boom = lambda ctx: 1 / 0

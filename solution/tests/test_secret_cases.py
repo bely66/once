@@ -197,6 +197,21 @@ class EveryField(Case):
         self.assertNotIn(secret, self.kept_text())
 
 
+class LongToken(Case):
+    def test_a_very_long_token_is_masked_whole_and_fast(self):
+        import time
+        blob = fake("a1B", "c2D") * 40000
+        started = time.time()
+        e = self.kept_one("the fixture is %s and nothing else" % blob, blob)
+        self.assertLess(time.time() - started, 2)
+        self.assertEqual(e["what"], "the fixture is [secret:long-value] and nothing else")
+
+    def test_the_protocol_text_with_every_track_sentence_fits(self):
+        self.assertLessEqual(len(protocol.text()), protocol.LIMIT)
+        self.assertIn("once strike", protocol.text())
+        self.assertIn("once doc replace", protocol.text())
+
+
 class NormalEnvFile(Case):
     """Secret detection must not destroy memories."""
     # The .env from the report. Joined at run time so that no URL with a password is a literal in this repo.

@@ -32,7 +32,7 @@ Every write goes through `store.add` or `store.save`, which redact every field. 
 
 ## The command
 
-`once <command> ...`. Exit 0: done, one line. Exit 1: refused, one line starting `refused: `. Core commands: `add`, `list`, `show`, `end`, `forget`, `help`.
+`once <command> ...`. Exit 0: done, one line. Exit 1: refused, one line starting `refused: `. Core commands: `add`, `list`, `show`, `end`, `forget`, `help`. A plain `once` call runs with no permission prompt, except `override` and `unblock`, which lift a block and always go to the person.
 
 A track command is a function `name(args, root) -> (exit code, text)` in the track's module, listed in `cli.TRACK_COMMANDS`. Listed now: `doc -> docs.cli`, `block -> gate.cli_block`, `strike -> gate.cli_strike`, `override -> gate.cli_override`, `unblock -> gate.cli_unblock`. Raise `store.Refused` to refuse. Call `state.mark_capture(root)` when the command kept something.
 
@@ -48,8 +48,8 @@ Handlers listed now:
 
 | Event | Handlers, in order |
 |---|---|
-| SessionStart | `hooks.core_session_start`, `expire.on_session_start`, `lessons.on_session_start`, `deliver.on_session_start` |
-| UserPromptSubmit | `capture.on_prompt`, `deliver.on_prompt` |
+| SessionStart | `hooks.core_session_start`, `expire.on_session_start`, `deliver.on_session_start` |
+| UserPromptSubmit | `expire.on_prompt`, `capture.on_prompt`, `deliver.on_prompt` |
 | PreToolUse | `hooks.core_allow_own`, `gate.on_pre_tool`, `deliver.on_pre_tool` |
 | PostToolUse | `lessons.on_post_tool`, `gate.on_post_tool` |
 | PostToolUseFailure | `lessons.on_tool_failure` |
@@ -80,7 +80,7 @@ The dispatcher keeps the turn itself, before any handler runs. `state.turn(ctx.s
 |---|---|---|
 | `n`, `at` | Core | Turn number, and its start as `time.time()` |
 | `tools` | Core | Tool calls in this turn on the main thread (not inside a subagent) |
-| `cue`, `correction`, `question` | Track A, `capture.on_prompt` | Word flags for the person's message |
+| `cue`, `correction`, `firm`, `question`, `asks`, `short`, `slash` | Track A, `capture.on_prompt` | Flags for the wording of the person's message. `firm` wording reaches past the task; `asks` means it held a question |
 | `read_store` | Track A | The turn read the store to answer a question |
 | `strike` | Track C, `gate` | A break was counted in this turn |
 | `continued` | Track A, `capture.on_stop` | The stop net already fired in this turn |
