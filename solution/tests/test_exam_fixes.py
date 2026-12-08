@@ -461,3 +461,41 @@ class Round3ColdEntry(GateCase):
         ended = store.find(self.root, "pnpm")
         store.end(self.root, ended, "dropped it")
         self.assertIn("**In force:** no, it is ended", self.body(store.find(self.root, "pnpm")))
+
+
+import json as _json  # noqa: E402
+import re as _re  # noqa: E402
+import subprocess as _sp  # noqa: E402
+import sys as _sys  # noqa: E402
+
+_WORKER = """
+import sys
+sys.path.insert(0, sys.argv[1])
+import state
+root, me = sys.argv[2], sys.argv[3]
+for n in range(25):
+    held = state.lock(root)                 # what hooks.dispatch does around every handler run
+    proj = state.project(root)
+    proj.set("k" + me, n)
+    proj.save()
+    state.unlock(held)
+"""
+
+
+class Round3Confirm(GateCase):
+    def test_9_two_hooks_at_the_same_moment_do_not_lose_each_others_writes(self):
+        lib = _os.path.join(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))), "lib")
+        procs = [_sp.Popen([_sys.executable, "-c", _WORKER, lib, self.root, str(i)], env=dict(_os.environ))
+                 for i in range(8)]
+        for p in procs:
+            self.assertEqual(p.wait(timeout=60), 0)
+        import state
+        data = state.project(self.root).data
+        self.assertEqual([data.get("k%d" % i) for i in range(8)], [24] * 8)
+
+    def test_9_plugin_json_has_a_real_version(self):
+        path = _os.path.join(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))), ".claude-plugin", "plugin.json")
+        with open(path) as f:
+            version = _json.load(f)["version"]
+        self.assertTrue(_re.fullmatch(r"\d+\.\d+\.\d+", version), version)
+        self.assertNotEqual(version, "0.0.0")
