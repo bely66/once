@@ -71,9 +71,9 @@ class EnvValues(ProjectCase):
         line = "we use postgres, and true is fine, port 3000"
         self.assertEqual(secretscan.redact(line, self.root)[0], line)
 
-    def test_plain_word_the_repo_does_not_use_is_a_secret(self):
-        text, _ = secretscan.redact("try zebrafish as login", self.root)
-        self.assertNotIn("zebrafish", text)
+    def test_short_plain_word_is_not_a_secret_even_when_the_repo_does_not_use_it(self):
+        line = "try zebrafish as the fixture name"
+        self.assertEqual(secretscan.redact(line, self.root)[0], line)
 
     def test_password_inside_a_url_value(self):
         text, _ = secretscan.redact(fake("root logs in with ", "Tiger9!x"), self.root)

@@ -243,7 +243,7 @@ def cmd_forget(args, root):
 
 def cmd_help(args, root):
     return 0, (
-        "once add \"<text>\" --why \"<reason>\" [--who <name>] [--kind decision|rule|lesson] [--paths <glob>] "
+        "once add \"<text>\" --why \"<reason>\" [--who <name>] [--when <YYYY-MM-DD it was agreed>] [--kind decision|rule|lesson] [--paths <glob>] "
         "[--task <word>] [--until branch:<name>|tag:<name>|date:<YYYY-MM-DD>|gone:<path>|said:<text>] "
         "[--pasted] [--replaces <id>]\n"
         "once list [--all] | once show <id> | once end <id> --why \"...\" | once forget <id>"

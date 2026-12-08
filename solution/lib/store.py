@@ -200,8 +200,8 @@ def _value(raw, kind):
 def load_all(root):
     """Every entry, oldest first, and a list of problems.
 
-    A file that cannot be read or that holds a secret is not used: its entry
-    is left out and one problem line names the file. Nothing is deleted.
+    A file that cannot be read is not used: its entry is left out and one
+    problem line names the file. A file that holds a secret is masked and kept.
     """
     entries, problems = [], []
     folder = entries_dir(root)
@@ -219,14 +219,46 @@ def load_all(root):
         except (OSError, ValueError, UnicodeError) as err:
             problems.append("%s cannot be read (%s) and is not used. The file is left as it is." % (rel, err))
             continue
-        if secretscan.has_secret(text, root):
-            problems.append("%s holds a secret and is not used. Remove the value from the file and rotate the key." % rel)
-            continue
         entry["id"] = name[:-3]
         entry["_file"] = rel
+        # A file a person edited by hand may hold a secret. The entry is never
+        # dropped: the value is masked, here and in the file, and the rest is kept.
+        if secretscan.has_secret(text, root) or secretscan.has_secret(name, root):
+            rel = _mask_file(root, folder, name, entry)
+            problems.append(
+                "%s held a secret value. The value was masked and the rest of the entry is kept. Rotate the key." % rel
+            )
         entries.append(entry)
     entries.sort(key=lambda e: (e.get("when", ""), e.get("id", "")))
     return entries, problems
+
+
+def _mask_file(root, folder, name, entry):
+    """Mask the secret in an entry that was loaded from disk, and in its file. Returns the file's path.
+
+    The entry in memory is always masked. The file is rewritten when it can be;
+    when its name holds the value too, the entry moves to a new name.
+    """
+    clean(entry, root)
+    entry["history"] = list(entry.get("history") or []) + ["%s a secret value in this file was masked" % facts.today()]
+    old_path = os.path.join(folder, name)
+    try:
+        if secretscan.has_secret(name, root):
+            entry["id"] = ""
+            base = "%s-%s" % (entry.get("when") or facts.today(), slug(entry["what"]))
+            entry_id, n = base, 1
+            while os.path.exists(os.path.join(folder, entry_id + ".md")):
+                n += 1
+                entry_id = "%s-%d" % (base, n)
+            entry["id"] = entry_id
+            _atomic_write(os.path.join(folder, entry_id + ".md"), render(entry))
+            os.unlink(old_path)
+        else:
+            _atomic_write(old_path, render(entry))
+    except OSError:
+        pass  # a read-only project: the masked entry is still the one in use
+    entry["_file"] = ".once/entries/%s.md" % entry["id"] if entry["id"] else ".once/entries/" + name
+    return entry["_file"]
 
 
 def find(root, ref, entries=None):

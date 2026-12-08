@@ -45,12 +45,37 @@ _SHAPES = [(name, re.compile(rx)) for name, rx in _SHAPES]
 # A URL with a user name and a password: the scheme and the host stay, the credentials go.
 _URL_CRED = re.compile(r"([a-z][a-z0-9+.-]*://)[^/\s:@]+:[^/\s@]+@")
 
-# password = value, API_KEY: value, token=value ...
-_ASSIGN = re.compile(
-    r"\b([A-Za-z0-9_.-]*(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)[A-Za-z0-9_]*)"
-    r"(\s*[:=]\s*[\"']?)([^\s\"',;]{6,})",
+# --- layer 1b: a cue word next to a value ---------------------------------------
+# A long cue may sit inside a longer name (DB_PASSWORD, apiToken). A short cue
+# (pw, pass, key) counts only as a whole name, or as the last part of one.
+_LONG_CUE = r"password|passwd|passphrase|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key"
+_SHORT_CUE = r"pw|pass|key"
+_CUE_NAME = (
+    r"(?:[A-Za-z0-9_.-]*(?:%s)[A-Za-z0-9_]*|(?:[A-Za-z0-9]+[_.-])*(?:%s))" % (_LONG_CUE, _SHORT_CUE)
+)
+
+# password = value, API_KEY: value, pw: value, pass=value
+_ASSIGN = re.compile(r"(?<![A-Za-z0-9_-])(%s)(\s*[:=]\s*[\"'`]?)([^\s\"'`,;]{6,})" % _CUE_NAME, re.IGNORECASE)
+
+# "the password is value", "the token was value": a value of 6 or more characters
+_IS = re.compile(
+    r"\b(%s|%s)(\s+(?:is|was|are|were)\s+[\"'`]?)([^\s\"'`,;]{6,})" % (_LONG_CUE, _SHORT_CUE), re.IGNORECASE
+)
+
+# --password value, --token=value, --api-key value: any length
+_FLAG = re.compile(
+    r"(--[A-Za-z-]*(?:%s|pass|pw)[A-Za-z-]*)([ =]+[\"'`]?)([^\s\"'`]+)" % _LONG_CUE.replace("[_-]?", "-?"),
     re.IGNORECASE,
 )
+
+# curl -u user:password, --user user:password
+_USERPASS = re.compile(r"((?:^|\s)(?:-u|--user)[ =]+[\"'`]?[^\s:\"'`]+:)([^\s\"'`]+)")
+
+# Authorization: Bearer value, Authorization Basic value: any length
+_AUTH = re.compile(r"(authorization\b[\"'`]?\s*[:=]?\s*[\"'`]?(?:bearer|basic)\s+)([^\s\"'`]+)", re.IGNORECASE)
+
+# Lowercase words, alone or joined by - or _: "rotated", "user_id", "not-stated". Talk, not a value.
+_WORDLIKE = re.compile(r"[a-z]+(?:[_-][a-z]+)*")
 
 _EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 _HOME = re.compile(r"(?:/Users/|/home/|[A-Za-z]:\\Users\\)[^/\\\s\"']+")
@@ -115,15 +140,17 @@ def _is_tracked_word(root, word):
     return _tracked_word_cache[key]
 
 
+MIN_ENV_VALUE = 8  # characters. A shorter value is too likely to be an ordinary word or number.
+
+
 def _not_a_secret(root, value):
-    if len(value) < 4:
+    if len(value) < MIN_ENV_VALUE:
         return True
-    if value.isdigit() and len(value) < 6:
-        return True
-    # A plain lowercase word that the repo's tracked files already use
-    # (a database named "postgres", the word "development") is not a secret.
-    if re.fullmatch(r"[a-z]+", value) and _is_tracked_word(root, value):
-        return True
+    # A plain lowercase word is a word, not a key: a database named "postgres",
+    # the word "development". A long one counts as a word only when the repo's
+    # tracked files already use it.
+    if re.fullmatch(r"[a-z]+", value):
+        return len(value) < 12 or _is_tracked_word(root, value)
     return False
 
 
@@ -217,15 +244,6 @@ def _redact(text, root):
 
     text = _URL_CRED.sub(url_cred, text)
 
-    def assign(m):
-        name, sep, value = m.group(1), m.group(2), m.group(3)
-        if value.startswith("[secret:") or value.startswith("$") or value.startswith("<"):
-            return m.group(0)
-        if re.fullmatch(r"[a-z]+", value):  # "token: rotated", "password = required"
-            return m.group(0)
-        note("secret", name)
-        return name + sep + MARK % name
-
     # Marks already placed contain the word "secret": set them aside while the cue words are matched.
     marks = []
 
@@ -233,8 +251,48 @@ def _redact(text, root):
         marks.append(m.group(0))
         return "\x00%d\x00" % (len(marks) - 1)
 
+    text = text.replace("\x00", "")
     text = re.sub(r"\[secret:[^\]]*\]", aside, text)
-    text = _ASSIGN.sub(assign, text)
+
+    def is_reference(value):
+        return value.startswith("\x00") or value.startswith("$") or value.startswith("<")
+
+    def tail(value):
+        """Split a value from the sentence punctuation that follows it."""
+        core = value.rstrip(".!?)]}:")
+        return core, value[len(core):]
+
+    def any_value(label):
+        def sub(m):
+            value, rest = tail(m.group(m.lastindex))
+            if not value or is_reference(value):
+                return m.group(0)
+            note("secret", label)
+            return m.group(0)[: m.start(m.lastindex) - m.start(0)] + MARK % label + rest
+        return sub
+
+    text = _AUTH.sub(any_value("authorization"), text)
+    text = _USERPASS.sub(any_value("user-password"), text)
+
+    def flag(m):
+        value, rest = tail(m.group(3))
+        if not value or is_reference(value) or value.startswith("-"):
+            return m.group(0)
+        note("secret", m.group(1).lstrip("-"))
+        return m.group(1) + m.group(2) + MARK % m.group(1).lstrip("-") + rest
+
+    text = _FLAG.sub(flag, text)
+
+    def cue(m):
+        name, sep = m.group(1), m.group(2)
+        value, rest = tail(m.group(3))
+        if len(value) < 6 or is_reference(value) or _WORDLIKE.fullmatch(value):
+            return m.group(0)  # "token: rotated", "the password is required", "API_KEY=$VAR"
+        note("secret", name)
+        return name + sep + MARK % name + rest
+
+    text = _ASSIGN.sub(cue, text)
+    text = _IS.sub(cue, text)
     text = re.sub(r"\x00(\d+)\x00", lambda m: marks[int(m.group(1))], text)
 
     def email(m):

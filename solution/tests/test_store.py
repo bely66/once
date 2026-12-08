@@ -73,15 +73,16 @@ class Safety(ProjectCase):
         store.save(self.root, e, "changed with %s" % DB_PASS)
         self.assertNotIn(DB_PASS, self.kept_text())
 
-    def test_file_with_a_secret_is_not_used(self):
+    def test_file_with_a_secret_is_masked_and_kept(self):
         store.add(self.root, store.new_entry(what="a good rule"))
-        self.write(".once/entries/2026-12-02-leak.md", '---\nwhat: "token is %s"\n---\n' % fake("ghp", "_", "a1B2" * 9))
+        token = fake("ghp", "_", "a1B2" * 9)
+        self.write(".once/entries/2026-12-02-leak.md", '---\nwhat: "deploy with %s on Fridays"\n---\n' % token)
         entries, problems = store.load_all(self.root)
-        self.assertEqual([e["what"] for e in entries], ["a good rule"])
+        self.assertEqual(sorted(e["what"] for e in entries), ["a good rule", "deploy with [secret:github-token] on Fridays"])
         self.assertEqual(len(problems), 1)
         self.assertIn("2026-12-02-leak.md", problems[0])
         self.assertNotIn("a1B2", problems[0])
-        self.assertTrue(os.path.exists(os.path.join(self.root, ".once/entries/2026-12-02-leak.md")))
+        self.assertNotIn(token, self.kept_text())
 
     def test_corrupt_files_are_skipped_and_kept(self):
         store.add(self.root, store.new_entry(what="a good rule"))
