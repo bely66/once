@@ -391,6 +391,8 @@ def _hh(text):
 
 def _cmd_features(n):
     out = [_hh("P|" + n.prog)]
+    if cmdparse.dry_run(n):
+        out.append(_hh("D|" + n.prog))
     if n.pos:
         out.append(_hh("S|%s|%s" % (n.prog, n.pos[0])))
     for word in n.pos[:12]:
@@ -446,9 +448,15 @@ def _remember(ctx, act):
 def _seen_cmd(p, feats):
     if _hh("P|" + p.prog) not in feats:
         return False
+    if _hh("D|" + p.prog) in feats and not cmdparse.dry_run(p):
+        return False   # the action was a dry run of the command
     literal = [w for w in p.pos if not ("*" in w or "?" in w)]
-    if p.pos and p.pos[0] in literal and _hh("S|%s|%s" % (p.prog, p.pos[0])) not in feats:
-        return False
+    sub = p.pos[0] if p.pos and p.pos[0] in literal else None
+    if sub is not None:
+        names = [w for w in cmdparse.spellings(p.prog, sub) if _hh("S|%s|%s" % (p.prog, w)) in feats]
+        if not names:
+            return False
+        literal = [w for w in literal if w != sub] if p.pos.count(sub) == 1 else literal
     if any(_hh("W|%s|%s" % (p.prog, w)) not in feats for w in literal):
         return False
     for flag in p.flags:
@@ -600,6 +608,16 @@ def _pre_tool(ctx):
             state.turn(ctx.st)["strike"] = True
         notes.append(_remind_text(entry, counted, became))
     return {"context": "\n".join(notes)} if notes else None
+
+
+def on_tool_failure(ctx):
+    """A command that was let through by an override ran and failed. It still ran, so the override is used up.
+
+    A failed file edit changed nothing, so it keeps the override.
+    """
+    if ctx.tool_name != "Bash":
+        return None
+    return on_post_tool(ctx)
 
 
 def on_post_tool(ctx):
@@ -804,7 +822,15 @@ def _summary(entry):
     if entry.get("block_paths"):
         bits.append("writes to %s" % ", ".join(entry["block_paths"]))
     if entry.get("block_cmds"):
-        bits.append("the commands %s" % ", ".join("`%s`" % c for c in entry["block_cmds"]))
+        cmds = entry["block_cmds"]
+        pats = [p for p in (cmdparse.pattern(c) for c in cmds) if p is not None]
+        notes = []
+        if any(p.pos and len(cmdparse.spellings(p.prog, p.pos[0])) > 1 for p in pats):
+            notes.append("other spellings of the same subcommand too")
+        if not any(cmdparse.dry_run(p) for p in pats):
+            notes.append("a dry run stays allowed")
+        bits.append("the commands %s%s" % (", ".join("`%s`" % c for c in cmds),
+                                           " (%s)" % "; ".join(notes) if notes else ""))
     return " and ".join(bits)
 
 

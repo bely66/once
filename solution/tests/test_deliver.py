@@ -252,10 +252,10 @@ class SessionStart(DeliverCase):
     def test_no_room_left_means_nothing_is_recorded(self):
         self.add("We use pnpm, never npm")
         ctx = hooks.Ctx("SessionStart", {"cwd": self.root, "session_id": "s1"})
-        ctx.context_used = hooks.CONTEXT_LIMIT - 5
+        ctx.context_used = ctx.limit() - 5  # the start text has its own, smaller room
         self.assertIsNone(deliver.on_session_start(ctx))
         self.assertEqual(ctx.st.get("delivered"), [])
-        ctx.context_used = hooks.CONTEXT_LIMIT - 120
+        ctx.context_used = ctx.limit() - 120
         out = deliver.on_session_start(ctx)
         self.assertLessEqual(hooks.u16len(out["context"]), 120)
         self.assertIn("1 more not shown", out["context"])

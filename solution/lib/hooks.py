@@ -59,6 +59,7 @@ HANDLERS = {
         "docs:on_pre_tool",
         "written:on_pre_tool",
         "deliver:on_pre_tool",
+        "lessons:on_pre_tool",
     ],
     "PostToolUse": [
         "lessons:on_post_tool",
@@ -66,6 +67,7 @@ HANDLERS = {
     ],
     "PostToolUseFailure": [
         "lessons:on_tool_failure",
+        "gate:on_tool_failure",
     ],
     "Stop": [
         "capture:on_stop",
@@ -79,6 +81,10 @@ DEFAULT_BUDGET = 3.0
 # The host cuts injected text over 10,000 characters to a preview, with no signal.
 # Count in UTF-16 units, the way the host does, and stay under with margin.
 CONTEXT_LIMIT = 9000
+# The start text (sheet, expire lines and entries, joined) is read at every start and grows with the
+# store: it gets a smaller room. What does not fit is delivered on first use (deliver.py, start_left).
+EVENT_LIMIT = {"SessionStart": 7400}
+PROBLEMS_ROOM = 900  # UTF-16 units of the start text for unreadable memory files
 
 
 # How a handler's `block` is sent at Stop. True: as additionalContext with no decision, which
@@ -111,7 +117,10 @@ class Ctx(object):
         self.context_used = 0  # UTF-16 units of context already taken by earlier handlers
 
     def context_left(self):
-        return max(0, CONTEXT_LIMIT - self.context_used)
+        return max(0, self.limit() - self.context_used)
+
+    def limit(self):
+        return EVENT_LIMIT.get(self.event, CONTEXT_LIMIT)
 
     def today(self):
         return facts.today()
@@ -270,7 +279,14 @@ def core_session_start(ctx):
     entries, problems = store.load_all(ctx.root)
     notice = None
     if problems:
-        parts.append("Problems with the memory files:\n" + "\n".join("- " + p for p in problems))
+        lines = ["Problems with the memory files:"]
+        for n, problem in enumerate(problems):
+            line = "- " + problem
+            if u16len("\n".join(lines + [line])) > PROBLEMS_ROOM - 40:
+                lines.append("(%d more. Run: once list)" % (len(problems) - n))
+                break
+            lines.append(line)
+        parts.append("\n".join(lines))
         notice = problems[0] if len(problems) == 1 else "%d memory files are not used. Run: once list" % len(problems)
     if _resolve("deliver:on_session_start") is None:
         parts.append(_basic_delivery(ctx, entries, u16len("\n\n".join(parts))))
@@ -304,7 +320,7 @@ def _basic_delivery(ctx, entries, used):
     rest = [e for e in active if e["state"] != "blocking"]
     rest.reverse()  # newest first
     lines, shown = ["## Entries"], []
-    room = CONTEXT_LIMIT - used - 200
+    room = ctx.limit() - used - 200
     for entry in blocking + rest:
         line = "- " + cli.describe(entry)
         if u16len("\n".join(lines + [line])) > room:

@@ -35,6 +35,12 @@ single letters joined in one cluster (`-rf`, `-fr`, `-r -f`).
 A `*` alone stands for one or more words. A `*` or `?` inside a word is a
 glob on that word (`+*`).
 
+Two exceptions to "exact", both from the tools' own documentation:
+- a subcommand's built-in aliases are the same word (`npm pub` is `npm publish`,
+  `npm i` is `npm install`), both ways; see _ALIAS_GROUPS;
+- a dry run (`--dry-run`, `--dryrun`, and `-n` where the tool means that, such as
+  `git push -n`) is not the command it rehearses, unless the pattern is a dry run too.
+
 Known limits: a script file, `python3 -c`, `find -exec`, `xargs` input and a
 path held in a variable are not followed.
 """
@@ -556,8 +562,75 @@ def _flag_in(flag, atoms):
     return bool(letters) and all(l in atoms for l in letters)
 
 
+# Built-in spellings of one subcommand, taken from the tools' own alias lists. Only aliases that
+# mean the same command; a wrong one would block an innocent command. git has no built-in aliases.
+_ALIAS_GROUPS = {
+    "npm": [
+        ("publish", "pub", "publ", "publi"),
+        ("install", "i", "add", "in", "ins", "inst", "insta", "instal", "isnt", "isnta", "isntal", "isntall"),
+        ("uninstall", "un", "unlink", "remove", "rm", "r"),
+        ("run-script", "run", "rum", "urn"),
+        ("test", "t", "tst"),
+        ("ci", "clean-install", "ic", "install-clean", "isntall-clean"),
+    ],
+    "pnpm": [
+        ("install", "i"),
+        ("remove", "rm", "uninstall", "un"),
+        ("run", "run-script"),
+        ("test", "t", "tst"),
+        ("update", "up", "upgrade"),
+    ],
+    "bun": [
+        ("install", "i"),
+        ("remove", "rm"),
+    ],
+}
+_ALIAS = {prog: {word: group[0] for group in groups for word in group} for prog, groups in _ALIAS_GROUPS.items()}
+
+# A dry run shows what a command would do and does nothing. `--dry-run` and `--dryrun` mean that for
+# every tool; a short `-n` only where the tool says so (for `git commit` it is --no-verify).
+_DRY_LONG = ("--dry-run", "--dryrun")
+_DRY_OFF = ("false", "0", "no", "none", "off")
+_DRY_SHORT = {
+    ("git", "push"): ("-n",), ("git", "clean"): ("-n",), ("git", "add"): ("-n",), ("git", "rm"): ("-n",),
+    ("git", "mv"): ("-n",), ("rsync", None): ("-n",),
+    ("make", None): ("-n", "--just-print", "--recon"), ("gmake", None): ("-n", "--just-print", "--recon"),
+}
+
+
+def spellings(prog, word):
+    """Every spelling of the subcommand `word` of `prog`, itself first."""
+    canon = _ALIAS.get(prog, {}).get(word)
+    if canon is None:
+        return [word]
+    return [word] + [w for w, k in sorted(_ALIAS[prog].items()) if k == canon and w != word]
+
+
+def _same_sub(prog, pat, word):
+    if _same_word(pat, word):
+        return True
+    names = _ALIAS.get(prog, {})
+    return not _glob(pat) and pat in names and names.get(word) == names[pat]
+
+
+def dry_run(n):
+    """True when the command is a dry run: it only shows what it would do."""
+    if n is None:
+        return False
+    for flag in n.flags:
+        name, _, value = flag.partition("=")
+        if name in _DRY_LONG and value.strip().lower() not in _DRY_OFF:
+            return True
+    short = _DRY_SHORT.get((n.prog, n.pos[0] if n.pos else None)) or _DRY_SHORT.get((n.prog, None)) or ()
+    return any(f in n.atoms for f in short)
+
+
 def match(p, c):
-    """Does pattern p match the simple command c (both Norm)?"""
+    """Does pattern p match the simple command c (both Norm)?
+
+    Other spellings of the subcommand match (`npm pub` is `npm publish`). A dry run of the command
+    does not match, unless the pattern itself is a dry run.
+    """
     if p is None or c is None:
         return False
     if not _same_word(p.prog, c.prog):
@@ -571,10 +644,13 @@ def match(p, c):
             return True
         if pp[i] == "*":   # one or more words: one here, more through the gap rule
             return j < len(cp) and walk(i + 1, j + 1, False)
-        spots = [j] if first else range(j, len(cp))
-        return any(k < len(cp) and _same_word(pp[i], cp[k]) and walk(i + 1, k + 1, False) for k in spots)
+        if first:
+            return j < len(cp) and _same_sub(c.prog, pp[i], cp[j]) and walk(i + 1, j + 1, False)
+        return any(_same_word(pp[i], cp[k]) and walk(i + 1, k + 1, False) for k in range(j, len(cp)))
 
-    return walk(0, 0, True)
+    if not walk(0, 0, True):
+        return False
+    return not dry_run(c) or dry_run(p)
 
 
 def same(a, b):

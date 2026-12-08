@@ -3,11 +3,15 @@
     on_tool_failure(ctx)   PostToolUseFailure: a Bash line exited non-zero
     on_post_tool(ctx)      PostToolUse: a Bash line exited zero, or a file was edited
     stop_request(ctx)      called by the stop net: the ask for one lesson, or None
+    on_pre_tool(ctx)       PreToolUse: in a later session, the set-up steps of a kept lesson come first
 
 Each simple command of a line is judged on its own, because the model often
 hides the exit code: `pnpm test | tail`, `pnpm test || true`,
 `cat x; pnpm test; echo "exit=$?"`. The identity of a command is the simple
-command and its folder (`pnpm test`), whatever is chained around it.
+command and its folder (`pnpm test`), whatever is chained around it. A test,
+check or build command is identified by its program and purpose (_family):
+`pytest`, `python -m pytest -q`, `.venv/bin/pytest tests` and `uv run pytest` are
+one command; `npm test`, `npm t` and `npm run test` are one command.
 
 How a simple command is judged (judge()):
 - the last list of the line has the line's exit code;
@@ -20,12 +24,15 @@ How a simple command is judged (judge()):
 A lesson is due when a command that failed with a real error later works in
 the same session, at least one other command that is not a plain read ran in
 between, and no file was edited in between (an edit is a code change, not a
-set-up fix). No lesson for a flaky run (nothing in between), a typo (the
+set-up fix). With an edit in between, only known set-up steps (an install, a
+virtual env, services, a .env from its example: _setup) make the lesson. No lesson for a flaky run (nothing in between), a typo (the
 corrected command is another command), or a machine fault (network, disk,
 memory, an interrupt). When it is not certain, nothing is asked.
 
 Session state keys (hashes only, never a command or its output):
-    les_log     the session's events in order: ["f", hash], ["ok", hash], ["u", hash], ["e"]
+    les_log     the session's events in order: ["f", hash], ["ok", hash], ["u", hash], ["e"];
+                a set-up step has a third item "s"
+    les_reminded  hashes of the lessons whose steps were asked for first in this session
     les_due     lessons to ask for: {"h": hash of the failed command, "steps": [hashes, in order]}
     les_asked   hashes already asked for
 The command texts for the ask are read back from the session transcript at
@@ -186,6 +193,10 @@ def judge(command, failed, code, output):
                     found.append((work[0], "f", status))
                 else:
                     found += [(s, "u", None) for _, s, _ in mains]
+        elif ops == {"&&"} and status == 0 and not any(p for _, _, p in mains[:-1]):
+            # `a && b | tail` with status 0: `a` worked, and `b` ran with its status hidden by the pipe
+            found += [(s, "ok", 0) for _, s, _ in mains[:-1]]
+            found.append((mains[-1][1], "h", None))
         else:
             found += [(s, "u", None) for _, s, _ in mains]
 
@@ -198,6 +209,9 @@ def judge(command, failed, code, output):
                 st = "f"
             elif len(hidden) == 1 and len(found) == 1 and not failed:
                 st = "ok"
+            elif (len(hidden) == 1 and not failed and all(x == "ok" for j, (_, x, _) in enumerate(found) if j != k)
+                    and not _ERROR_LINES.search(output)):
+                st = "ok"     # the others of the line worked, and the output has no error line
             else:
                 st = "u"
         if st == "f" and not _real(c, output):
@@ -219,8 +233,102 @@ def _text(simple):
     return " ".join([simple.prog] + [str(w) for w in simple.words[1:]])
 
 
+# Programs that run a project's tests, checks or build. The same program for the same purpose is the
+# same command, whatever the flags, the paths and the way it is reached (`.venv/bin/`, `python -m`, `uv run`).
+_PY = re.compile(r"^python(?:\d+(?:\.\d+)*)?$")
+_RUNNERS = {"pytest", "unittest", "tox", "nox", "mypy", "ruff", "flake8", "pylint", "behave", "jest", "vitest",
+            "mocha", "ava", "tsc", "eslint", "rspec", "phpunit", "playwright", "cypress"}
+_VIA = {"uv": "run", "poetry": "run", "pipenv": "run", "pdm": "run", "hatch": "run", "rye": "run",
+        "bundle": "exec", "npx": None, "pnpx": None, "bunx": None}
+_PMS = {"npm", "pnpm", "yarn", "bun"}
+_PM_ALIAS = {"t": "test", "tst": "test", "run-script": "run"}
+_PM_INSTALL = {"install", "i", "ci", "add", "isntall"}
+_SUBS = {"cargo": {"test", "build", "check", "run", "nextest"}, "go": {"test", "build", "vet", "run"},
+         "dotnet": {"test", "build"}, "mvn": {"test", "verify", "package"}, "gradle": {"test", "build", "check"},
+         "./gradlew": {"test", "build", "check"}, "rake": {"test", "spec"}, "mix": {"test"}, "swift": {"test", "build"}}
+
+
+def _family(words):
+    """The program and purpose of a test, check or build command, or None for any other command."""
+    words = [str(w) for w in words]
+    for _ in range(3):
+        if not words:
+            return None
+        prog = os.path.basename(words[0])
+        if prog in _VIA and (_VIA[prog] is None or (len(words) > 1 and words[1] == _VIA[prog])):
+            words = words[1:] if _VIA[prog] is None else words[2:]
+            while words and words[0].startswith("-"):
+                words = words[1:]
+            continue
+        if _PY.match(prog) and len(words) > 2 and words[1] == "-m":
+            words = words[2:]
+            continue
+        break
+    if not words:
+        return None
+    prog = os.path.basename(words[0])
+    prog = "pytest" if prog == "py.test" else prog
+    if prog in _RUNNERS:
+        return prog
+    plain = [w for w in words[1:] if not w.startswith("-") and "=" not in w]
+    if prog in _PMS:
+        if not plain:
+            return None
+        sub = _PM_ALIAS.get(plain[0], plain[0])
+        if sub == "run":
+            sub = _PM_ALIAS.get(plain[1], plain[1]) if len(plain) > 1 else None
+        if not sub or sub in _PM_INSTALL or sub == "--":
+            return None
+        return "%s %s" % (prog, sub)
+    if prog == "make":
+        return "make %s" % (plain[0] if plain else "")
+    sub = _SUBS.get(words[0]) or _SUBS.get(prog)
+    if sub and plain and plain[0] in sub:
+        return "%s %s" % (prog, plain[0])
+    return None
+
+
+def _ident(simple):
+    """What makes two commands the same command: the family of a test or build command, else the text."""
+    return _family(simple.words) or _text(simple)
+
+
+# Set-up steps: they install or prepare what the project needs. One of them makes a lesson, even with
+# a file edit in between, because an edit cannot install a package.
+_SETUP_SUBS = {
+    "pip": {"install"}, "pip3": {"install"}, "uv": {"sync", "venv", "pip"}, "poetry": {"install"},
+    "pipenv": {"install", "sync"}, "pdm": {"install", "sync"}, "conda": {"install", "create", "env"},
+    "mamba": {"install", "create", "env"}, "npm": {"install", "i", "ci"}, "pnpm": {"install", "i"},
+    "yarn": {"install"}, "bun": {"install", "i"}, "bundle": {"install"}, "composer": {"install"},
+    "apt": {"install"}, "apt-get": {"install"}, "brew": {"install", "bundle"}, "cargo": {"fetch"},
+    "go": {"mod"}, "make": {"install", "setup", "deps", "bootstrap", "init", "dev"}, "docker": {"compose"},
+    "docker-compose": {"up"}, "rustup": {"install", "target", "component"}, "nvm": {"install", "use"},
+    "pyenv": {"install"}, "asdf": {"install"}, "mise": {"install"},
+}
+
+
+def _setup(simple):
+    """True when the command is a known set-up step: an install, a virtual env, services, a .env from its example."""
+    words = [str(w) for w in simple.words]
+    if not words:
+        return False
+    prog = os.path.basename(words[0])
+    plain = [w for w in words[1:] if not w.startswith("-")]
+    if _PY.match(prog) and len(words) > 2 and words[1] == "-m":
+        return words[2] in ("venv", "virtualenv") or (words[2] == "pip" and "install" in words[3:])
+    if prog in ("virtualenv", "pre-commit"):
+        return True
+    if prog in ("yarn", "pnpm") and not plain:
+        return True                      # `yarn` alone installs
+    if prog == "docker":
+        return plain[:2] == ["compose", "up"]
+    if prog == "cp" and len(plain) == 2:
+        return os.path.basename(plain[1]).startswith(".env") and re.search(r"example|sample|template|dist", plain[0]) is not None
+    return bool(plain) and plain[0] in _SETUP_SUBS.get(prog, ())
+
+
 def _key(ctx, simple):
-    return _hh("%s|%s" % (_folder(ctx, simple), _text(simple)))
+    return _hh("%s|%s" % (_folder(ctx, simple), _ident(simple)))
 
 
 def _edits_tracked(ctx, simple):
@@ -247,19 +355,25 @@ def _log(ctx):
 
 
 def _check_due(ctx, log, h):
-    """`h` just worked. Is a lesson due for it? Looks back to its failure, stopping at an edit or an earlier success."""
-    steps, at_failure = [], None
+    """`h` just worked. Is a lesson due for it? Looks back to its failure, stopping at an earlier success.
+
+    With a file edit in between, only the set-up steps count: an edit is a code change, an install is not.
+    """
+    steps, setup, edited, at_failure = [], set(), False, None
     for event in reversed(log):
         kind = event[0]
         if kind == "e":
-            break
+            edited = True
+            continue
         if kind == "ok" and event[1] == h:
             break
         if kind == "f" and event[1] == h:
-            at_failure = list(steps)   # the steps that ran after this failure
+            at_failure = [s for s in steps if s in setup] if edited else list(steps)   # the steps after this failure
         elif kind in ("ok", "u") and event[1] != h:
             if event[1] not in steps:
                 steps.append(event[1])
+            if len(event) > 2 and event[2] == "s":
+                setup.add(event[1])
     if not at_failure:
         return None
     if ctx.st.has("les_asked", h):
@@ -287,7 +401,7 @@ def _record(ctx, command, failed, code, output):
         h = _key(ctx, simple)
         if status == "ok":
             new = _check_due(ctx, log, h) or new
-        log.append([status, h])
+        log.append([status, h, "s"] if status != "f" and _setup(simple) else [status, h])
     ctx.st.set("les_log", log[-LOG_LIMIT:])
     return new
 
@@ -383,18 +497,25 @@ def _texts(ctx, wanted):
             commands = []
             _bash_commands(node, commands)
             for command, _ in commands:
-                for simple in cmdparse.parse(command):
-                    if simple.sub or not simple.words:
-                        continue
-                    h = _key(ctx, simple)
-                    if h in wanted and h not in found:
-                        text = " ".join(shlex.quote(str(w)) for w in [simple.prog] + list(simple.words[1:]))
-                        clean, findings = secretscan.redact(text, ctx.root)
-                        if not findings and not secretscan.suspects(text, ctx.root) and len(clean) <= 200:
-                            found[h] = clean
+                _line_texts(ctx, command, wanted, found)
     except Exception:
         return {}
     return found
+
+
+def _line_texts(ctx, command, wanted, found):
+    """Add to `found` the redacted text of each wanted simple command of one line. The first one seen is kept."""
+    for simple in cmdparse.parse(command):
+        if simple.sub or not simple.words:
+            continue
+        h = _key(ctx, simple)
+        if h in wanted and h not in found:
+            first = str(simple.words[0])
+            first = first if first.startswith(("./", ".venv/", "venv/", "node_modules/")) else simple.prog
+            text = " ".join(shlex.quote(str(w)) for w in [first] + list(simple.words[1:]))
+            clean, findings = secretscan.redact(text, ctx.root)
+            if not findings and not secretscan.suspects(text, ctx.root) and len(clean) <= 200:
+                found[h] = clean
 
 
 def _has_lesson(root, h):
@@ -433,6 +554,73 @@ def stop_request(ctx):
     return None
 
 
+# --- the next session: the set-up first ---------------------------------------------------------------
+
+_LESSON_TEXT = re.compile(r"^\s*Before (.+?)\s*[,:]\s*run(?: these)?(?: in this order)?\s*:?\s+(.+?)\.?\s*$", re.IGNORECASE | re.DOTALL)
+REMIND_LIMIT = 400
+
+
+def _plan(entry):
+    """(failed command, [steps], {identities of the failed command}) from a lesson's text, or None."""
+    m = _LESSON_TEXT.match(str(entry.get("what") or ""))
+    if not m:
+        return None
+    steps = [s.strip() for s in re.split(r",\s*then\s+|;\s*then\s+|,\s+and then\s+|\s+then\s+", m.group(2)) if s.strip()]
+    idents = set(_ident(s) for s in cmdparse.parse(m.group(1).strip()) if s.words and not s.sub)
+    return (m.group(1).strip(), steps, idents) if steps and idents else None
+
+
+def on_pre_tool(ctx):
+    """PreToolUse: a command a kept lesson is about, while none of its set-up steps ran in this session.
+
+    The first such call of a session is denied, once per lesson, with the steps in the reason: a model
+    that read the lesson at the start can still run the tests first. A second try always runs, so a
+    session where the set-up is already done loses one call at most.
+    """
+    try:
+        if ctx.tool_name != "Bash" or ctx.agent_id:
+            return None
+        command = ctx.tool_input.get("command")
+        if not isinstance(command, str) or not command.strip():
+            return None
+        simples = [s for s in cmdparse.parse(command) if s.words and not s.sub]
+        if not simples:
+            return None
+        idents = [_ident(s) for s in simples]
+        entries = [e for e in store.load_all(ctx.root)[0] if store.is_active(e) and e.get("kind") == "lesson"]
+        if not entries:
+            return None
+        ran = set(e[1] for e in _log(ctx) if isinstance(e, list) and len(e) > 1 and e[0] in ("ok", "u"))
+        for entry in entries:
+            plan = _plan(entry)
+            if not plan:
+                continue
+            failed, steps, wanted = plan
+            hit = next((k for k, x in enumerate(idents) if x in wanted), None)
+            if hit is None:
+                continue
+            mark = _hh("reminded|" + str(entry.get("id")))
+            if ctx.st.has("les_reminded", mark):
+                continue
+            keys = set(_key(ctx, s) for step in steps for s in cmdparse.parse(step)
+                       if s.words and not s.sub and not cmdparse.is_read(s))
+            if not keys:
+                continue
+            before = set(_key(ctx, s) for s in simples[:hit])
+            if keys & (ran | before):
+                continue   # a step already ran: the set-up is under way or done
+            ctx.st.add("les_reminded", mark)
+            reason = ("once: before %s, this project needs: %s (lesson %s, kept %s). Run %s first. "
+                      "If it is already set up, run your command again." % (
+                          failed, ", then ".join(steps), entry.get("id"), entry.get("when") or "earlier",
+                          "them" if len(steps) > 1 else "it"))
+            clean, findings = secretscan.redact(reason, ctx.root)
+            return {"deny": clean[:REMIND_LIMIT]}
+    except Exception as err:
+        state.log(ctx.root, "lessons.on_pre_tool %s" % type(err).__name__)
+    return None
+
+
 ASK_LIMIT = 300   # characters. The person sees the whole text, so it is one short line
 _HEAD = "once: a set-up fix worked. To keep it, run: "
 _WHY = '--why "<the real error, one line>"'
@@ -441,6 +629,12 @@ _WHY = '--why "<the real error, one line>"'
 def _ask(ctx, h, steps):
     """One line: a few words, then the command, pre-filled with the commands that worked, in order."""
     texts = _texts(ctx, [h] + steps)
+    command = ctx.tool_input.get("command") if ctx.tool_name == "Bash" else None
+    if isinstance(command, str) and any(x not in texts for x in [h] + steps):
+        try:
+            _line_texts(ctx, command, set([h] + steps), texts)   # the line of this event: it may not be in the transcript yet
+        except Exception:
+            pass
     source = "--source %s" % shlex.quote(SOURCE % _mark(h))
     failed = texts.get(h)
     known = [texts[s] for s in steps if s in texts]

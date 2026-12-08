@@ -197,11 +197,51 @@ def _bases(ctx):
     return [ctx.cwd] if os.path.realpath(ctx.cwd) == os.path.realpath(ctx.root) else [ctx.cwd, ctx.root]
 
 
-def prompt_paths(ctx, prompt):
+# "run the tests", "make sure the tests pass": the folder's name is said, but nothing is to be written
+# there. "add a test", "fix the failing tests": work on the tests themselves. A word counts as said
+# only to be run or checked when, in every place it appears, the nearest verb before it (up to four
+# words back) is one of running or looking, or a word of passing or failing follows it (up to three).
+_WRITE_VERBS = {"add", "write", "create", "rename", "move", "delete", "remove", "edit", "change", "update", "fix",
+                "refactor", "rewrite", "split", "extend", "cover", "modify", "adjust", "clean", "organize",
+                "reorganize", "restructure", "convert", "port", "migrate", "implement", "replace", "merge",
+                "generate", "scaffold", "drop", "simplify", "parametrize", "new"}
+_RUN_VERBS = {"run", "rerun", "runs", "running", "ran", "execute", "executes", "executing", "check", "checking",
+              "see", "read", "look", "list", "show", "view", "open", "try", "launch", "start", "trigger", "watch",
+              "wait", "pytest"}
+_RUN_AFTER = {"pass", "passes", "passing", "passed", "fail", "fails", "failing", "failed", "green", "red", "broke",
+              "broken", "break", "breaks", "breaking", "flaky", "run", "runs", "ran", "running", "output", "suite",
+              "result", "results", "log", "logs", "succeed", "succeeds"}
+
+
+def idle_words(text):
+    """The words of a message said only to run, check or talk about the result of something."""
+    text = unicodedata.normalize("NFKD", str(text or "")[:MAX_TEXT]).lower()
+    order = re.findall(r"\w+", text, re.UNICODE)[: MAX_TOKENS * 4]
+    idle, busy = set(), set()
+    for i, word in enumerate(order):
+        verdict = None
+        for before in reversed(order[max(0, i - 4):i]):
+            if before in _WRITE_VERBS:
+                verdict = False
+                break
+            if before in _RUN_VERBS:
+                verdict = True
+                break
+        if verdict is None:
+            verdict = any(after in _RUN_AFTER for after in order[i + 1:i + 4])
+        (idle if verdict else busy).add(word)
+    return idle - busy
+
+
+def prompt_paths(ctx, prompt, idle=()):
+    """The project paths a message names. A bare folder name said only to run it ("run the tests") is not one."""
     paths = []
     bases = _bases(ctx)
     for raw in str(prompt or "")[:MAX_TEXT].split()[:MAX_TOKENS]:
         token = raw.lstrip("\"'`([{<,;:!?@").rstrip("\"'`)]}>,;:!?.")
+        if idle and "/" not in token and "\\" not in token and token.lower() in idle:
+            if any(os.path.isdir(os.path.join(base, token)) for base in bases):
+                continue
         rel = _token_path(ctx, token, bases)
         if rel and rel not in paths:
             paths.append(rel)
@@ -247,10 +287,20 @@ def command_facts(ctx, command):
     cur = ctx.cwd
     own = reads_store = False
     at_start, prev = True, ""
+    quiet = False      # this part of the command runs a test suite or searches: the paths it names are not work there
     for i, token in enumerate(tokens):
         if _is_operator(token):
-            at_start, prev = True, ""
+            if ">" in token or token.startswith("<"):
+                prev = token  # a redirection: the next word is a file, and the same command goes on
+                continue
+            at_start, prev, quiet = True, "", False
             continue
+        if _is_operator(prev) and ">" in prev:
+            keep(_token_path(ctx, token, [cur]))  # output written there, whatever the command is
+            prev = token
+            continue
+        if at_start and "=" not in token:
+            quiet = _runs_or_searches(tokens, i)
         if at_start and os.path.basename(token) == "once":
             if i == 0:
                 own = True
@@ -269,9 +319,50 @@ def command_facts(ctx, command):
                 candidate = token.split("=", 1)[1]  # --file=path, NAME=path
             elif token.startswith("-"):
                 candidate = ""
-            keep(_token_path(ctx, candidate, [cur]))
-        at_start, prev = False, token
+            if not quiet:
+                keep(_token_path(ctx, candidate, [cur]))
+        at_start, prev = (at_start and "=" in token and not token.startswith("-")), token
     return paths, words_of(_unquoted(command)), own, reads_store
+
+
+_RUNNERS = {"pytest", "py.test", "tox", "nox", "jest", "vitest", "mocha", "ava", "rspec", "phpunit", "ward"}
+_RUNNER_MODULES = {"pytest", "unittest", "tox", "nox"}
+_SEARCHERS = {"grep", "egrep", "fgrep", "rg", "ag", "ack"}
+
+
+def _runs_or_searches(tokens, i):
+    """Does the command starting at tokens[i] only run a test suite or search files?
+
+    `pytest tests/`, `python -m pytest tests/ -q`, `grep -rn foo tests/`: the folder is read, nothing is
+    written there, so a rule for that folder is not about this work. Output redirected into the folder
+    still counts (the caller handles it).
+    """
+    words = []
+    for token in tokens[i:i + 12]:
+        if _is_operator(token):
+            break
+        words.append(token)
+    if not words:
+        return False
+    rest = words[:]
+    first = os.path.basename(rest[0])
+    if first in ("npx", "bunx", "uvx", "pnpx") and len(rest) > 1:
+        rest = rest[1:]
+    elif first in ("uv", "poetry", "pipenv", "pdm", "hatch", "rye") and len(rest) > 2 and rest[1] == "run":
+        rest = rest[2:]
+    prog = os.path.basename(rest[0])
+    nxt = rest[1] if len(rest) > 1 else ""
+    if prog in _RUNNERS or prog in _SEARCHERS:
+        return True
+    if re.match(r"python[\d.]*$", prog) and nxt == "-m" and len(rest) > 2 and rest[2] in _RUNNER_MODULES:
+        return True
+    if prog in ("go", "cargo") and nxt == "test":
+        return True
+    if prog == "git" and nxt in ("grep", "log", "blame"):
+        return True
+    if prog == "find":
+        return not any(t in ("-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint") for t in tokens[i:i + 60])
+    return False
 
 
 # --- which entries, in which order ------------------------------------------------------------
@@ -455,7 +546,7 @@ def _own(ctx, entry, own_texts):
     return bool(own_texts) and state.h(store.normalize(entry.get("what"))) in own_texts
 
 
-def _later_block(ctx, paths, words, room, fill=False, by_words=True):
+def _later_block(ctx, paths, words, room, fill=False, by_words=True, idle=()):
     """The text for the entries that were not delivered yet and belong to this moment, or ''.
 
     A scoped entry belongs when its path or task matches. An entry that did not fit in the start
@@ -478,6 +569,8 @@ def _later_block(ctx, paths, words, room, fill=False, by_words=True):
         left_over |= set(x[len(mark):] for x in (ctx.st.get("sub_left") or []) if isinstance(x, str) and x.startswith(mark))
     work = _Work(set(words or []) | words_of(" ".join(paths or [])))
     common = _common_words(active) if work.words else set()
+    # A folder named only to run it ("run the tests") does not bring the folder's rule.
+    named_work = _Work(set(words or []) - set(idle)) if idle else work
     belongs, rest = [], []
     for entry in _ordered(ctx.root, waiting):
         hit = False
@@ -485,7 +578,7 @@ def _later_block(ctx, paths, words, room, fill=False, by_words=True):
             hit = match_scoped(entry, paths, words)
             if not hit and fill and by_words and not paths and not ctx.agent_id:
                 # The message names no path. Its words may still name the entry's folder.
-                hit = _named_in_words(entry, work, common)
+                hit = _named_in_words(entry, named_work, common)
         if not hit and entry.get("id") in left_over:
             hit = bool(work.words) and work.about(_content_words(entry.get("what")) - common)
             if not hit:
@@ -547,6 +640,9 @@ def _session_start(ctx):
             full.append(entry)
         else:
             scoped.append(entry)
+    # Lessons first: how to set up and run things here is read before the first command, and the
+    # room cuts the end of the list, never a lesson. Then blocking rules, then the newest (stable sort).
+    full.sort(key=lambda e: e.get("kind") != "lesson")
     later = len(scoped)
     room = ctx.context_left()
     lines = ["## Entries"]
@@ -661,7 +757,9 @@ def on_prompt(ctx):
                 # A message that names a path, inside the project or outside it, has said where the
                 # work is: its other words do not move a folder rule there.
                 elsewhere = bool(_OUTSIDE.search(prompt[:MAX_TEXT]))
-                block = _later_block(ctx, prompt_paths(ctx, prompt), said, room, fill=True, by_words=not elsewhere)
+                idle = idle_words(re.sub(r"\S+://\S+", " ", prompt[:MAX_TEXT]))
+                block = _later_block(ctx, prompt_paths(ctx, prompt, idle), said, room, fill=True, by_words=not elsewhere,
+                                     idle=idle)
             except Exception as err:
                 _pass_timeout(err)
                 _log(ctx, "deliver.on_prompt %s" % type(err).__name__)
