@@ -327,13 +327,18 @@ class RealRules(StopNetCase):
     def test_in_a_turn_with_tool_calls(self):
         for n, prompt in enumerate(RULES):
             answer = self.turn_with_tools(prompt, "rt%d" % n)
-            self.assertTrue(self.blocked(answer), prompt)
-            self.assertIn(cli.EXAMPLE, self.reason_of(answer))
+            if not self.blocked(answer):
+                # The same rule in other words, in a later session: the code kept it itself.
+                self.assertTrue(store.load_all(self.root)[0], prompt)
+                continue
+            self.assertIn("once add ", self.reason_of(answer))   # the example, or the person's own sentence filled in
 
     def test_in_a_turn_with_no_tool_call(self):
         for n, prompt in enumerate(RULES):
             self.assertTrue(self.blocked(self.turn_without_tools(prompt, "rn%d" % n)), prompt)
-            self.assertTrue(self.blocked(self.turn_without_tools(prompt, "rl%d" % n, answer=LONG_ANSWER)), prompt)
+            # Said again in another session and still not kept: asked again, or kept by the code itself.
+            again = self.turn_without_tools(prompt, "rl%d" % n, answer=LONG_ANSWER)
+            self.assertTrue(self.blocked(again) or store.load_all(self.root)[0], prompt)
 
     def test_not_when_it_was_recorded(self):
         self.say("From now on we use pnpm")
@@ -366,7 +371,7 @@ class ReasonText(StopNetCase):
 
     def test_it_gives_the_exact_command_and_asks_for_silence_about_the_check(self):
         reason = self.reason()
-        self.assertIn(cli.EXAMPLE, reason)
+        self.assertIn('once add "From now on we use pnpm" --why "not stated"', reason)   # ready to run
         self.assertIn("do not mention this check", reason.lower())
         self.assertLess(hooks.u16len(reason), 480)
 
@@ -389,7 +394,8 @@ class ReasonText(StopNetCase):
         self.assertLess(low.index("previous answer"), low.index("keep one lesson"))
 
     def test_the_text_is_the_one_in_the_module(self):
-        self.assertEqual(self.reason(), capture.ask_text())
+        self.assertEqual(self.reason(), capture.fact_ask_text("From now on we use pnpm", "Rana"))
+        self.assertIn(cli.EXAMPLE, capture.ask_text())
 
 
 class LiveSession(DeliverCase):

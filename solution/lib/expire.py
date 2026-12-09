@@ -154,6 +154,32 @@ def _tip_merged(root, name, tip, head, current, memory):
     return None
 
 
+def _merged_by_message(root, name):
+    """For a branch that is gone and was never seen: a merge commit in HEAD that git or a host wrote for it."""
+    n = re.escape(name)
+    rx = re.compile(r"^Merge (?:remote-tracking )?branch '(?:[^'/\s]+/)?%s'(?: of \S+)?(?: into \S+)?$|"
+                    r"^Merge pull request #\d+ from [^/\s]+/%s$" % (n, n))
+    out = _git(root, "log", "--merges", "-n", "500", "--format=%h %s", "HEAD")
+    for line in (out or "").splitlines():
+        sha, _, subject = line.partition(" ")
+        if rx.match(subject.strip()):
+            return "branch %s was merged, merge commit %s (the branch was deleted after)" % (name, sha)
+    return None
+
+
+def remember_branch(root, name):
+    """Note the branch's tip now, so a merge is still seen after the branch is deleted. Called by `once add`."""
+    try:
+        proj = state.project(root)
+        memory = proj.get("expire_mem")
+        memory = memory if isinstance(memory, dict) else {}
+        _branch_ended(root, name, memory)
+        proj.set("expire_mem", memory)
+        proj.save()
+    except Exception:
+        pass  # a convenience: the check works without it, with less evidence
+
+
 def _branch_ended(root, name, memory):
     head = facts.head(root)
     if not head or not name:
@@ -170,7 +196,7 @@ def _branch_ended(root, name, memory):
         # The branch was deleted. Only a tip this project saw earlier can still prove a merge.
         tips = [t for t in known.get(key, []) if _git(root, "cat-file", "-e", t + "^{commit}") is not None]
         if not tips:
-            return None
+            return _merged_by_message(root, name)
     evidence = None
     for tip in tips:
         evidence = _tip_merged(root, name, tip, head, current, memory)

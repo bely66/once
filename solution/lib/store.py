@@ -501,6 +501,15 @@ def _score(a, b):
     return best
 
 
+def said_again(a, b):
+    """True when two sentences state the same thing in other words: close, or sharing a fair part of their meaning words."""
+    if _score(a, b) >= 0.7:
+        return True
+    ca, cb = content_words(a), content_words(b)
+    shared = len(ca & cb)
+    return shared >= 2 and shared >= 0.4 * min(len(ca), len(cb))
+
+
 def similar(entries, what, threshold=0.7):
     """Active entries that say much the same as `what`, closest first.
 

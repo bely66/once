@@ -147,6 +147,86 @@ def _task_word(word):
 _CHECKABLE = re.compile(r"(?<![A-Za-z0-9_-])(?:branch|tag)(?![A-Za-z0-9_-])|(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)", re.IGNORECASE)
 
 
+# Free text in --until that waits for a merge or a release. Used only to choose between keeping the
+# text and asking once for the form code can check; a name that exists in git is converted without a question.
+_LANDS = re.compile(r"\b(?:merged?|merging|lands?|landed|released?|releases|is out|ships?|shipped)\b", re.IGNORECASE)
+_NAME_LIKE = re.compile(r"^[A-Za-z0-9][\w./-]*$")
+_MAIN_LINES = ("main", "master", "trunk", "develop", "HEAD")
+
+
+def _until_words(text):
+    """The words of an end condition, without quotes, backticks and closing punctuation."""
+    out = []
+    for word in str(text or "").split():
+        word = word.strip("\"'`()[]{}<>,;:!?").rstrip(".")
+        if word and word not in out:
+            out.append(word)
+    return out
+
+
+def _named_in_git(root, text):
+    """(kind, name) when a word of the text is an existing branch or tag, else ("", "").
+
+    The branch checked out now and the main lines are left out: "until the fix lands in main" is not
+    about main being merged somewhere.
+    """
+    words = _until_words(text)
+    if not words:
+        return "", ""
+    here = facts.branch(root)
+    branches = [b for b in facts.branch_names(root) if b != here and b not in _MAIN_LINES]
+    tags = facts.tags(root)
+    for word in words:
+        if word in branches:
+            return "branch", word
+    for word in words:
+        if word in tags:
+            return "tag", word
+    return "", ""
+
+
+def _name_to_check(text):
+    """A word that looks like a branch or version name, when the text waits for a merge or a release. Else ""."""
+    if not _LANDS.search(str(text or "")):
+        return ""
+    for word in _until_words(text):
+        if word.lower() in ("branch", "tag") or re.fullmatch(r"\d{4}-\d{2}-\d{2}", word):
+            continue
+        if _NAME_LIKE.match(word) and re.search(r"[-/.\d]", word):
+            return word
+    return ""
+
+
+# --- where an entry applies ----------------------------------------------------------------
+# Read from the rule's own text when --scope, --paths and --task are not given. Only a few clear
+# shapes are read, and the phrase is kept in the person's words. Nothing else is guessed.
+
+_STOP_AT = r"(?=\s*(?:[,.;:!?)]|$|\s(?:and|but|so|or|because|unless|not|never|always|then|from|with|to|by|using|on)\b))"
+_SCOPE_SHAPES = [
+    # in new deprecations, for new endpoints
+    re.compile(r"\b(?:in|for|to)\s+(new\s+[\w./*-]+(?:\s+[\w./*-]+){0,2}?)" + _STOP_AT, re.IGNORECASE),
+    # when writing migrations
+    re.compile(r"\b(when\s+(?:writing|adding|creating|editing|changing|making|touching|naming)\s+"
+               r"(?:new\s+|a\s+|an\s+|the\s+)?[\w./*-]+(?:\s+[\w./*-]+){0,2}?)" + _STOP_AT, re.IGNORECASE),
+    # for Python files, in test files
+    re.compile(r"\b(?:in|for)\s+(?:all\s+|any\s+|the\s+)?((?!the\b|all\b|any\b|new\b)[\w.*-]+\s+files?)\b", re.IGNORECASE),
+    # in tests, in the tests
+    re.compile(r"\bin\s+(?:the\s+|all\s+)?(tests|test files|specs)\b", re.IGNORECASE),
+]
+# A limiter that is there but has none of the shapes above: asked about once.
+_LIMITER = re.compile(r"\bonly\s+(?:\w+\s+){0,3}?(?:in|for|when|inside|within|under)\b", re.IGNORECASE)
+
+
+def scope_in_text(what):
+    """The place or kind of work the rule's text names, in its own words, or ""."""
+    best = None
+    for rx in _SCOPE_SHAPES:
+        m = rx.search(str(what or ""))
+        if m and (best is None or m.start() < best.start()):
+            best = m
+    return re.sub(r"\s+", " ", best.group(1)).strip() if best else ""
+
+
 def kind_of_text_is_not_a_rule(what, kind):
     return kind.strip().lower() != "lesson" and bool(_NOT_A_RULE.search(what))
 
@@ -215,6 +295,22 @@ def cmd_add(args, root):
     if until_kind == "date" and until_value < facts.today():
         raise Refused("--until date:%s is in the past (today is %s), so the rule would end at once. Give a date from today on, "
                       "or the day as said, such as --until Friday" % (until_value, facts.today()))
+    if until_kind in ("branch", "tag") and len(until_value.split()) > 1:
+        # "branch:tutorial-refresh is merged": a name has no spaces, the rest is the condition said again.
+        until_value = _until_words(until_value)[0] if _until_words(until_value) else until_value
+    if until_kind == "said" and not a.until_said:
+        # Free text that names a branch or tag git knows ends when git says so, not when someone remembers.
+        found_kind, found_name = _named_in_git(root, until_value)
+        if found_kind:
+            until_kind, until_value = found_kind, found_name
+        else:
+            name = _name_to_check(until_value)
+            if name:
+                raise Refused(
+                    "a said: condition never ends by itself. If %s is a branch, use --until branch:%s (ends when it is "
+                    "merged); if it is a version, use --until tag:%s. Both work before the branch or tag exists. If only "
+                    "the person can tell when it ends, run the same command with --until-said added and it is kept as "
+                    "written" % (name, name, name))
     if until_kind == "said" and not a.until_said and _CHECKABLE.search(until_value):
         raise Refused(
             "a said: condition never ends by itself, and this one names a branch, a tag or a date, which once can "
@@ -237,6 +333,18 @@ def cmd_add(args, root):
         until_value = rel
 
     scope = a.scope.strip()
+    if not scope and not tasks and not paths:
+        scope = scope_in_text(what)
+        if not scope and _LIMITER.search(what) and kind != "lesson":
+            # Asked once per text: the same command again is kept for the whole project.
+            proj = state.project(root)
+            if proj.add("scope_asked", state.h(store.normalize(what))):
+                proj.set("scope_asked", proj.get("scope_asked")[-100:])
+                proj.save()
+                raise Refused(
+                    'the entry must say where it applies, and the text limits it in a way once could not read. Run the '
+                    'same command with --scope "<where it applies, in the person\'s words>", or with --scope "whole '
+                    'project" if it holds everywhere')
     if not scope:
         parts = []
         if tasks:
@@ -290,6 +398,9 @@ def cmd_add(args, root):
     if old:
         entry["replaces"] = old["id"]
     store.add(root, entry)
+    if until_kind == "branch":
+        import expire
+        expire.remember_branch(root, until_value)
     if old:
         reason = "by %s" % entry["id"]
         if approved_by:
@@ -298,6 +409,8 @@ def cmd_add(args, root):
     state.mark_capture(root)
 
     line = "kept %s" % describe(entry)
+    if until_kind in ("branch", "tag") and store.parse_until(a.until) != (until_kind, until_value):
+        line += " | --until was read as %s:%s, which git can check" % (until_kind, until_value)
     if old:
         line += " | replaced %s" % old["id"]
     if any(f["kind"] == "secret" for f in findings):

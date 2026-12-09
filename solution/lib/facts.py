@@ -166,6 +166,23 @@ def branches(root):
     return [n.strip() for n in out.splitlines() if n.strip()] if out else []
 
 
+def branch_names(root):
+    """Every local branch name, and every remote one without its `<remote>/` part. No HEAD."""
+    out = git(root, "for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes")
+    names = []
+    for ref in (out or "").splitlines():
+        ref = ref.strip()
+        if ref.startswith("refs/heads/"):
+            name = ref[len("refs/heads/"):]
+        elif ref.startswith("refs/remotes/"):
+            name = ref[len("refs/remotes/"):].partition("/")[2]
+        else:
+            continue
+        if name and name != "HEAD" and name not in names:
+            names.append(name)
+    return names
+
+
 def git_fingerprint(root):
     """One short value that changes when a commit, branch or tag changes.
 

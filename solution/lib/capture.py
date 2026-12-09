@@ -20,7 +20,12 @@ A request for work ("run the tests again") and a correction of the work just
 done ("actually rename it to utils", "no, use the other file") are changes
 to this task, not rules: neither fires anything by itself.
 
-The prompt is never stored: only flags.
+    fact net    the message stated how the project works ("tests are named test_*.py"): the model is
+                asked with a ready `once add` line holding that sentence. When the same fact comes back
+                in another session and still nobody kept it, code keeps it (who: the person, why: not stated).
+
+The prompt is never stored. Only such a fact sentence is, after the secret scan, in the project
+state, so a later session can see it was said before.
 """
 import re
 import shlex
@@ -162,6 +167,37 @@ def flags(prompt):
     }
 
 
+# A sentence that says how this project works: a name, a place, a habit of the team. A hit makes the
+# sentence a CANDIDATE: the stop net asks the model about it with a ready `once add` line, and only a
+# candidate said again in another session is kept by code. Necessity words alone (must, should) and
+# "remember to <do something>" are requests for this task and are left out.
+_CONVENTION = [
+    r"\b(?:is|are|gets?|be) (?:named|called|prefixed|suffixed)\b",
+    r"\bwe (?:name|call|prefix|suffix|keep|put|store|write|use|always|never|only)\b",
+    r"\bour [\w-]+(?: [\w-]+)? (?:are|is|go|goes|live|lives|use|uses)\b",
+    r"\b(?:go|goes|live|lives|belong|belongs) (?:in|under|into)\b",
+    r"^\W*remember\b(?!\s+to\b)",
+    r"\b(?:from now on|going forward|from here on)\b",
+]
+_CONVENTION_RX = _compiled(_CONVENTION)
+MAX_CANDIDATE = 300   # characters. Longer is a paste, not a sentence
+MAX_CANDIDATES = 30   # kept in the project state, newest last
+
+
+def candidate(prompt):
+    """The first sentence of the message that states how the project works, as said. Else ""."""
+    import cli
+    for chunk in _sentences(_own_words(prompt)):
+        chunk = re.sub(r"\s+", " ", chunk).strip()
+        if _is_question(chunk) or len(chunk) > MAX_CANDIDATE or len(re.findall(r"\w+", chunk)) < 4:
+            continue
+        if cli.kind_of_text_is_not_a_rule(chunk, "rule"):
+            continue
+        if any(rx.search(_plain(chunk)) for rx in _CONVENTION_RX):
+            return chunk
+    return ""
+
+
 def _pass_timeout(err):
     """The dispatcher's time limit is an exception too: it must reach the dispatcher, not stop here."""
     if type(err).__name__ == "_Timeout":
@@ -183,6 +219,14 @@ def on_prompt(ctx):
         turn = state.turn(ctx.st)
         for key, value in flags(ctx.data.get("prompt")).items():
             turn[key] = bool(value)
+        if not turn.get("slash"):
+            said = candidate(ctx.data.get("prompt"))
+            if said:
+                import secretscan
+                clean, found = secretscan.redact(said, ctx.root)
+                # A sentence with a secret, a private value or a value that may be a password is never kept here.
+                if clean and not found and not secretscan.suspects(clean, ctx.root):
+                    turn["candidate"] = clean
     except Exception as err:
         _pass_timeout(err)
         _log(ctx, "capture.on_prompt %s" % type(err).__name__)
@@ -207,6 +251,70 @@ def ask_text():
         "%s If the person's last message itself stated a rule, decision or correction for later sessions, "
         "first run: %s Do not mention this check." % (REPEAT, cli.EXAMPLE)
     )
+
+
+def _arg(text):
+    """A value for the ready command: in double quotes when that is safe in a shell, else quoted for it."""
+    text = str(text or "")
+    if not re.search(r"[\"$`\\!]", text):
+        return '"%s"' % text
+    return shlex.quote(text)
+
+
+def fact_ask_text(sentence, person):
+    return ("%s If the person's last message stated how this project works or a rule for later sessions, first run: "
+            "once add %s --why \"not stated\" --who %s (change only what is wrong). Do not mention this check."
+            % (REPEAT, _arg(sentence), _arg(person)))
+
+
+def _fact(ctx, said):
+    """What to do with a fact sentence nobody kept in this turn: ("ask", text), ("kept", notice) or ("", "").
+
+    Asked about once. Said again in another session and still not kept: kept by code.
+    """
+    import cli
+    import facts
+    import store
+    entries, _ = store.load_all(ctx.root)
+    if store.similar(entries, said) or any(store.is_active(e) and store.said_again(said, e["what"]) for e in entries):
+        return "", ""   # already kept
+    me = state.h(ctx.session_id)
+    items = [c for c in (ctx.proj.get("fact_candidates") or []) if isinstance(c, dict) and isinstance(c.get("text"), str)]
+    match = next((c for c in items if store.said_again(said, c["text"])), None)
+    if match is None:
+        match = {"h": state.h(store.normalize(said)), "text": said, "s": [], "asked": []}
+        items.append(match)
+    if match.get("kept"):
+        return "", ""
+    sessions = [s for s in match.get("s") or [] if isinstance(s, str)]
+    earlier = [s for s in sessions if s != me]
+    if me not in sessions:
+        sessions.append(me)
+    match["s"] = sessions[-20:]
+    ctx.proj.set("fact_candidates", items[-MAX_CANDIDATES:])
+    ctx.proj.save()
+    person = facts.person(ctx.root)
+    if earlier:
+        code, out = cli.run(["add", said, "--why", "not stated", "--who", person,
+                             "--source", "said in %d sessions, kept by once" % len(set(sessions))], ctx.root)
+        ctx.proj = state.project(ctx.root)   # the command may have written the project state too
+        items = ctx.proj.get("fact_candidates") or []
+        for c in items:
+            if isinstance(c, dict) and c.get("h") == match["h"]:
+                c["kept"] = code == 0
+        ctx.proj.save()
+        if code == 0:
+            first = (str(out).splitlines() or [""])[0]
+            if first.startswith("kept "):
+                first = first[len("kept "):]
+            return "kept", "said again in another session, so it was kept: %s" % first
+    if me in (match.get("asked") or []):
+        return "", ""
+    for c in ctx.proj.get("fact_candidates") or []:
+        if isinstance(c, dict) and c.get("h") == match["h"]:
+            c["asked"] = (list(c.get("asked") or []) + [me])[-20:]
+    ctx.proj.save()
+    return "ask", fact_ask_text(said, person)
 
 
 def _fix_request(ctx):
@@ -264,16 +372,26 @@ def _stop(ctx):
     if turn.get("continued") or turn.get("slash"):
         return None
     fired = ctx.st.get("net_fired", 0)
-    if not isinstance(fired, int) or isinstance(fired, bool) or fired >= MAX_FIRINGS:
+    if not isinstance(fired, int) or isinstance(fired, bool):
         return None
     if state.capture_since(ctx.root, turn["at"]):
         return None
     reason = None
     worked = int(turn.get("tools") or 0) > 0
     question = turn.get("question")
+    said = turn.get("candidate")
+    if isinstance(said, str) and said and not question:
+        what, text = _fact(ctx, said)
+        if what == "kept":
+            turn["continued"] = True
+            return {"notice": text}
+        if what == "ask" and fired < MAX_FIRINGS:
+            reason = text
+    if fired >= MAX_FIRINGS:
+        return None
     # The model often runs `once list` by itself. That hides a net only when the person asked something.
     answered = turn.get("read_store") and turn.get("asks")
-    if turn.get("firm") and not question and not answered and not turn.get("strike"):
+    if reason is None and turn.get("firm") and not question and not answered and not turn.get("strike"):
         reason = ask_text()
     if reason is None:
         reason = _fix_request(ctx)

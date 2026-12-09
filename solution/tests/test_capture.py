@@ -161,7 +161,8 @@ class OnPrompt(CaptureCase):
         self.assertEqual(self.turn()["n"], 1)
 
     def test_the_prompt_is_never_stored(self):
-        self.say("From now on zanzibar-quokka is our codename, never say otherwise")
+        # Only a sentence that states how the project works is kept, for a later session (round 5, item 6).
+        self.say("Never say zanzibar-quokka in a commit message, it is a codename")
         self.stop()
         kept = self.kept_text()
         self.assertNotIn("zanzibar", kept)
@@ -181,7 +182,8 @@ class CueNet(CaptureCase):
         self.tool("ls")
         answer = self.stop()
         self.assertTrue(self.blocked(answer))
-        self.assertIn(cli.EXAMPLE, self.reason_of(answer))
+        # A fact sentence gets a ready command with the person's own words (round 5, item 6).
+        self.assertIn('once add "From now on we use pnpm, never npm." --why "not stated" --who "Rana"', self.reason_of(answer))
         self.assertIn("complete previous answer again in full", self.reason_of(answer))
         self.assertLess(len(self.reason_of(answer)), 480)
         self.assertTrue(self.turn()["continued"])
