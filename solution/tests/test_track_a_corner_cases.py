@@ -186,10 +186,12 @@ class StartTextSize(DeliverCase):
         self.check(300, 600)
 
     def test_a_long_rule_is_shown_whole(self):
+        # The start text has room for about 1,500 tokens in all, so not every long rule fits.
+        # One that is shown is shown whole, never cut in the middle.
         part, shown = self.check(3, 600)
-        self.assertEqual(len(shown), 3)
-        for n in range(3):
-            self.assertIn(long_text(n), part)
+        self.assertGreaterEqual(len(shown), 1)
+        whole = [n for n in range(3) if long_text(n) in part]
+        self.assertEqual(len(whole), len(shown))
 
     def test_the_first_message_after_a_full_start_text_still_fits(self):
         self.fill(60, 600)

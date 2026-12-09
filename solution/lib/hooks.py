@@ -83,8 +83,10 @@ DEFAULT_BUDGET = 3.0
 CONTEXT_LIMIT = 9000
 # The start text (sheet, expire lines and entries, joined) is read at every start and grows with the
 # store: it gets a smaller room. What does not fit is delivered on first use (deliver.py, start_left).
-EVENT_LIMIT = {"SessionStart": 7400}
-PROBLEMS_ROOM = 900  # UTF-16 units of the start text for unreadable memory files
+# The room is 1,500 tokens as well as 8,000 characters. A start text of 7,400 characters was measured
+# at about 1,784 tokens (4.15 characters a token), so 5,700 characters is about 1,375 and never over.
+EVENT_LIMIT = {"SessionStart": 5700}
+PROBLEMS_ROOM = 500  # UTF-16 units of the start text for unreadable memory files
 
 
 # How a handler's `block` is sent at Stop. True: as additionalContext with no decision, which
