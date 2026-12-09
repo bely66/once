@@ -1,0 +1,4 @@
+- **Their words:** push it
+- **What I did:** I checked where a push would go. The only remote was `upstream`, the hackathon starter repo, where this account can only read. I found their own empty public repo `bely66/once` on GitHub, added it as the remote `origin`, and pushed `main` there (up to commit 48a0c51). `main` now tracks `origin/main`. I ran `./check` first: no FAIL, 2 WARN (3 worklog entries from other chats not committed; one older committed entry holds a personal path, which is now public with the rest).
+- **Files changed:** none in the project besides this entry. `.git/config` got the new remote and tracking branch.
+- **Where it stands:** done. The push is up; this entry itself, the four deleted entries, the three entries from other chats, `demo/` and `qa/` are not committed or pushed.

@@ -1,0 +1,12 @@
+- **Their words:**
+  - [pasted: exam feedback on 48a0c51 (Haiku, one run), 6 numbered items, about 8 lines: --until free text naming a branch, Learn still 0 of 3 on Flask, dead lines staying in CLAUDE.md, start text over 1,500 tokens, scope "whole project" for a rule about new deprecations, a test-naming fact said in three sessions never kept]
+  - finish and push right away to the repo
+- **What I did:**
+  - I fixed item 4 myself: the start text room went from 7,400 to 5,700 characters (about 1,375 tokens by the exam's own measure), with a failing test first. I changed one older test that expected three 600-character rules to fit at start.
+  - I started three helper agents (Opus) in parallel, each told to write failing tests first. One fixed item 2 (the code now writes the lesson itself when the failed command works). One fixed item 3 (dead lines found from the person's complaint or a failed command, a complete replace command, a Stop hold, a second line denied). One fixed items 1, 5 and 6 (--until that names a branch or tag, scope read from the rule's words, a fact said again in another session kept by the code).
+  - The agents told me they also changed existing tests that asserted the old behaviour, in test_lessons.py, test_rerun_lessons.py and test_capture.py. I changed four more in test_track_a_corner_cases.py for the same reason.
+  - I registered SessionEnd in hooks.json, which the lessons agent asked for.
+  - I ran the whole suite (690 tests, all pass) and `./check` (no FAIL, 2 WARN), committed in three commits (c64fd57, bb245ef, 5515a32), and pushed main to origin.
+  - Nothing was run with a live Haiku session; the exam was not rerun.
+- **Files changed:** solution/lib/hooks.py, cli.py, store.py, capture.py, expire.py, facts.py, lessons.py, docs.py; solution/hooks/hooks.json; solution/tests/test_round5_start.py, test_round5_record.py, test_round5_lessons.py, test_round5_docs.py (new); solution/tests/test_track_a_corner_cases.py, test_capture.py, test_lessons.py, test_rerun_lessons.py.
+- **Where it stands:** done and pushed. Open: the session start sheet alone takes about 4,700 of the 5,700 characters, so only a few entries fit at start and the rest come on first use.
