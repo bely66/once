@@ -3,7 +3,6 @@ import os
 import unittest
 
 from helpers import ProjectCase, fake
-import cli
 import hooks
 import lessons
 import state
@@ -52,27 +51,30 @@ class LessonCase(ProjectCase):
         ctx.st.save()      # the dispatcher saves the session state after the handlers ran
         return text
 
+    def lesson(self):
+        """The text of the one lesson the code kept by itself, or None."""
+        kept = [e for e in store.load_all(self.root)[0] if store.is_active(e) and e.get("kind") == "lesson"]
+        self.assertLessEqual(len(kept), 1)
+        return kept[0]["what"] if kept else None
+
 
 class Due(LessonCase):
     def test_fail_then_a_set_up_step_then_it_works(self):
         self.failed("pnpm test")
         self.ok("pnpm db:up", "db started")
-        self.ok("pnpm test", "12 passed")
-        text = self.ask()
-        line = text[text.index("once add"):]
-        self.assertIn("once add --kind lesson 'Before pnpm test, run in this order: pnpm db:up'", line)
-        self.assertIn('--why "<the real error, one line>"', line)
-        self.assertIn("--source 'failed command, key ", line)
-        self.assertIsNone(self.ask())            # once per failed command
+        told = self.ok("pnpm test", "12 passed")["hookSpecificOutput"]["additionalContext"]
+        self.assertEqual(self.lesson(), "Before pnpm test, run in this order: pnpm db:up")   # kept by the code
+        entry = store.load_all(self.root)[0][0]
+        self.assertEqual(entry["who"], "observed in session")
+        self.assertIn("failed command, key ", entry["source"])
+        self.assertIn(entry["id"], told)
+        self.assertNotIn("once add", told)
+        self.assertIsNone(self.ask())            # nothing left to ask
 
-    def test_the_ask_line_runs_and_stops_a_second_ask(self):
+    def test_a_kept_lesson_stops_a_second_one(self):
         self.failed("pnpm test")
         self.ok("pnpm db:up")
         self.ok("pnpm test")
-        text = self.ask()
-        line = text[text.index("once add"):]
-        code, out = cli.run_line(line.replace("<the real error, one line>", "ECONNREFUSED on 5432"), self.root)
-        self.assertEqual(code, 0, out)
         entry = store.load_all(self.root)[0][0]
         self.assertEqual(entry["kind"], "lesson")
         self.assertIn("pnpm db:up", entry["what"])
@@ -89,7 +91,7 @@ class Due(LessonCase):
         self.failed("pnpm test")
         self.ok("pnpm db:migrate")
         self.ok("pnpm test")
-        text = self.ask()
+        text = self.lesson()
         self.assertIn("run in this order: docker compose up -d db, then pnpm db:migrate", text)
         self.assertNotIn("package.json", text)
 
@@ -97,29 +99,26 @@ class Due(LessonCase):
         self.failed("pnpm test")
         for step in ("docker compose up -d db", "pnpm db:migrate", "pnpm db:seed"):
             self.ok(step)
-        self.ok("pnpm test")
-        text = self.ask()
+        text = self.ok("pnpm test")["hookSpecificOutput"]["additionalContext"]
         self.assertNotIn("\n", text)
         self.assertLessEqual(len(text), 300)
-        self.assertIn("once add --kind lesson 'Before pnpm test, run in this order: docker compose up -d db, then "
-                      "pnpm db:migrate, then pnpm db:seed' --why \"<the real error, one line>\" --source 'failed command, key ", text)
-        self.assertLess(text.index("once add"), 60)
+        self.assertEqual(self.lesson(), "Before pnpm test, run in this order: docker compose up -d db, then "
+                                        "pnpm db:migrate, then pnpm db:seed")
 
-    def test_a_long_fix_lists_at_most_three_steps_and_stays_short(self):
+    def test_a_long_fix_stays_short(self):
         self.failed("pnpm test")
         for n in range(6):
             self.ok("pnpm run prepare-the-environment-step-number-%d --with-a-long-flag" % n)
-        self.ok("pnpm test")
-        text = self.ask()
+        text = self.ok("pnpm test")["hookSpecificOutput"]["additionalContext"]
         self.assertNotIn("\n", text)
         self.assertLessEqual(len(text), 300)
-        self.assertIn("once add --kind lesson ", text)
-        self.assertLessEqual(text.count("prepare-the-environment"), 3)
+        self.assertIn("prepare-the-environment", self.lesson())
         self.ran = []
-        self.failed("pnpm lint")
-        self.ok("pnpm a")
-        self.ok("pnpm lint")
-        generic = self.ask(transcript_path="/nonexistent")
+        nowhere = {"transcript_path": "/nonexistent"}       # the steps cannot be read back: the ask is the fallback
+        self.failed("pnpm lint", **nowhere)
+        self.ok("pnpm a", **nowhere)
+        self.ok("pnpm lint", **nowhere)
+        generic = self.ask(**nowhere)
         self.assertNotIn("\n", generic)
         self.assertLessEqual(len(generic), 300)
 
@@ -131,8 +130,8 @@ class Due(LessonCase):
         self.ok("git status 2> /dev/null; ls >/dev/null 2>&1")
         self.ok("pnpm db:up")
         self.ok("pnpm test")
-        text = self.ask()
-        self.assertIn("'Before pnpm test, run in this order: pnpm db:up'", text)
+        text = self.lesson()
+        self.assertEqual("Before pnpm test, run in this order: pnpm db:up", text)
         self.assertNotIn("ls -a", text)
         self.assertNotIn("git status", text)
 
@@ -143,10 +142,12 @@ class Due(LessonCase):
         self.assertIsNone(self.ask())
 
     def test_without_a_transcript_the_ask_is_generic(self):
-        self.failed("pnpm test")
-        self.ok("pnpm db:up")
-        self.ok("pnpm test")
-        text = self.ask(transcript_path="/nonexistent/t.jsonl")
+        nowhere = {"transcript_path": "/nonexistent/t.jsonl"}
+        self.failed("pnpm test", **nowhere)
+        self.ok("pnpm db:up", **nowhere)
+        self.ok("pnpm test", **nowhere)
+        self.assertIsNone(self.lesson())
+        text = self.ask(**nowhere)
         self.assertIn('once add --kind lesson "<the commands that fixed it, in order>"', text)
         self.assertNotIn("pnpm", text)
 
@@ -154,27 +155,27 @@ class Due(LessonCase):
         self.ok("pnpm test 2>&1 | tail -5", ERR)          # arrives as a success, with no exit code
         self.ok("pnpm db:up")
         self.ok("pnpm test 2>&1 | tail -5", "Tests  12 passed")
-        text = self.ask()
-        self.assertIn("'Before pnpm test, run in this order: pnpm db:up'", text)
+        text = self.lesson()
+        self.assertEqual("Before pnpm test, run in this order: pnpm db:up", text)
 
     def test_exit_code_hidden_by_an_echo(self):
         self.ok('cat scripts/db-up.sh; pnpm test; echo "exit=$?"', "docker compose up -d db\n%s\nexit=1" % ERR)
         self.ok("pnpm db:up")
         self.ok("pnpm test", "12 passed")
-        text = self.ask()
-        self.assertIn("'Before pnpm test, run in this order: pnpm db:up'", text)
+        text = self.lesson()
+        self.assertEqual("Before pnpm test, run in this order: pnpm db:up", text)
 
     def test_exit_code_hidden_by_a_fallback_and_an_echo(self):
         self.ok('pnpm test 2>&1 || sh scripts/test.sh; echo "exit=$?"', "%s\nexit=2" % ERR)
         self.ok("pnpm db:up")
         self.ok('pnpm test; echo "exit=$?"', "12 passed\nexit=0")
-        text = self.ask()
-        self.assertIn("'Before pnpm test, run in this order: pnpm db:up'", text)
+        text = self.lesson()
+        self.assertEqual("Before pnpm test, run in this order: pnpm db:up", text)
 
     def test_a_fix_inside_one_line(self):
         self.failed("pnpm test")
         self.ok("pnpm db:up && pnpm test", "ok")
-        self.assertIn("pnpm db:up", self.ask())
+        self.assertIn("pnpm db:up", self.lesson())
 
 
 class NotDue(LessonCase):
@@ -241,7 +242,7 @@ class NotDue(LessonCase):
         self.ok("pnpm db:up")
         self.ok("pnpm test")
         self.assertIsNone(self.ask(agent_id="a1"))
-        self.assertTrue(self.ask())
+        self.assertTrue(self.lesson())
 
 
 class Safety(LessonCase):

@@ -1,7 +1,11 @@
-"""Lessons: notice a command that failed and later worked, and ask for one lesson.
+"""Lessons: notice a command that failed and later worked, and keep one lesson.
 
     on_tool_failure(ctx)   PostToolUseFailure: a Bash line exited non-zero
-    on_post_tool(ctx)      PostToolUse: a Bash line exited zero, or a file was edited
+    on_post_tool(ctx)      PostToolUse: a Bash line exited zero, or a file was edited.
+                           When a lesson is due, the code writes it to the store at once (_keep), the way
+                           `once add --kind lesson` does, and tells the model in one line. A model is never
+                           relied on to run an ask. The ask is left only for when the commands cannot be read back.
+    on_stop(ctx)           Stop, and on_session_end(ctx) SessionEnd: keep what is still due
     stop_request(ctx)      called by the stop net: the ask for one lesson, or None
     on_pre_tool(ctx)       PreToolUse: in a later session, the set-up steps of a kept lesson come first
 
@@ -31,12 +35,13 @@ memory, an interrupt). When it is not certain, nothing is asked.
 
 Session state keys (hashes only, never a command or its output):
     les_log     the session's events in order: ["f", hash], ["ok", hash], ["u", hash], ["e"];
-                a set-up step has a third item "s"
+                a set-up step has a third item "s", a failure its exit code when known
     les_reminded  hashes of the lessons whose steps were asked for first in this session
     les_due     lessons to ask for: {"h": hash of the failed command, "steps": [hashes, in order]}
     les_asked   hashes already asked for
-The command texts for the ask are read back from the session transcript at
-that moment, matched by hash, and redacted. They are never stored.
+The command texts, and the error line kept as the lesson's why, are read back from the
+session transcript at that moment, matched by hash, and redacted. They are never in the
+session state. An error line the secret scan flags is not kept: the why is "not stated".
 """
 import json
 import os
@@ -82,9 +87,14 @@ _ERROR_LINES = re.compile(
     r"|[A-Za-z_.]*(?:Error|Exception): "
     r"|make(?:\[\d+\])?: \*\*\* .*Error \d+"
     r"|.*\b(?:exit|exited with) (?:code|status) [1-9]\d*\b"
-    r"|.*: command not found\s*$)",
+    r"|.*: command not found\s*$"
+    r"|.*\bcommand not found: \S+\s*$"                                   # zsh
+    r"|(?:\(eval\)|\S*sh)(?::(?: line)? ?\d+)?: \S+: (?:not found|[Nn]o such file or directory)\s*$"   # sh, bash
+    r"|(?:\(eval\)|\S*sh)(?::(?: line)? ?\d+)?: no such file or directory: \S+\s*$)",                 # zsh
     re.MULTILINE,
 )
+# A line worth keeping as the reason of a lesson, when no line above is in the output.
+_ERROR_HINT = re.compile(r"(?:Error|Exception)\b|No module named|not found|No such file|ECONNREFUSED|\bfailed\b", re.IGNORECASE)
 
 
 def _hh(text):
@@ -148,12 +158,23 @@ def _real(code, output):
     return not _MACHINE.search(output)
 
 
+def _activate(simple):
+    """`source .venv/bin/activate` or `. venv/bin/activate`: a read for the shell, a set-up step for a lesson."""
+    words = [str(w) for w in simple.words]
+    return simple.prog in ("source", ".") and len(words) == 2 and os.path.basename(words[1]).startswith("activate")
+
+
 def judge(command, failed, code, output):
     """[(simple, status)] for the commands of a line that are not plain reads, in order.
 
     status: "f" failed with a real error, "ok" worked, "u" unknown.
     `failed` says which event fired, `code` is the line's exit code when known.
     """
+    return [(s, st) for s, st, _ in _judge(command, failed, code, output)]
+
+
+def _judge(command, failed, code, output):
+    """judge(), with the exit code of each failed command when it is known: [(simple, status, code)]."""
     output = str(output or "")
     simples = cmdparse.parse(command)
     lists = _lists(simples)
@@ -200,14 +221,16 @@ def judge(command, failed, code, output):
         else:
             found += [(s, "u", None) for _, s, _ in mains]
 
-    found = [(s, st, c) for s, st, c in found if not _is_mask(s) and not cmdparse.is_read(s)]
+    # An activation is kept: a lesson needs it among its steps. It is never counted as the work of the line.
+    found = [(s, st, c) for s, st, c in found if not _is_mask(s) and (_activate(s) or not cmdparse.is_read(s))]
+    work = [k for k, (s, _, _) in enumerate(found) if not _activate(s)]
     hidden = [k for k, (_, st, _) in enumerate(found) if st == "h"]
     out = []
     for k, (s, st, c) in enumerate(found):
         if st == "h":
-            if len(hidden) == 1 and len(found) == 1 and _ERROR_LINES.search(output):
+            if len(hidden) == 1 and len(work) == 1 and _ERROR_LINES.search(output):
                 st = "f"
-            elif len(hidden) == 1 and len(found) == 1 and not failed:
+            elif len(hidden) == 1 and len(work) == 1 and not failed:
                 st = "ok"
             elif (len(hidden) == 1 and not failed and all(x == "ok" for j, (_, x, _) in enumerate(found) if j != k)
                     and not _ERROR_LINES.search(output)):
@@ -216,7 +239,9 @@ def judge(command, failed, code, output):
                 st = "u"
         if st == "f" and not _real(c, output):
             st = "u"
-        out.append((s, st))
+        if st == "f" and _activate(s):
+            st = "u"
+        out.append((s, st, c if st == "f" else None))
     return out
 
 
@@ -312,6 +337,8 @@ def _setup(simple):
     words = [str(w) for w in simple.words]
     if not words:
         return False
+    if _activate(simple):
+        return True
     prog = os.path.basename(words[0])
     plain = [w for w in words[1:] if not w.startswith("-")]
     if _PY.match(prog) and len(words) > 2 and words[1] == "-m":
@@ -359,7 +386,7 @@ def _check_due(ctx, log, h):
 
     With a file edit in between, only the set-up steps count: an edit is a code change, an install is not.
     """
-    steps, setup, edited, at_failure = [], set(), False, None
+    steps, setup, edited, at_failure, code = [], set(), False, None, None
     for event in reversed(log):
         kind = event[0]
         if kind == "e":
@@ -369,20 +396,25 @@ def _check_due(ctx, log, h):
             break
         if kind == "f" and event[1] == h:
             at_failure = [s for s in steps if s in setup] if edited else list(steps)   # the steps after this failure
+            if len(event) > 2 and isinstance(event[2], int) and not isinstance(event[2], bool):
+                code = event[2]
         elif kind in ("ok", "u") and event[1] != h:
-            if event[1] not in steps:
-                steps.append(event[1])
+            steps.append(event[1])
             if len(event) > 2 and event[2] == "s":
                 setup.add(event[1])
     if not at_failure:
         return None
+    ordered = []
+    for s in reversed(at_failure):    # in the order they ran; a step run again keeps its first place
+        if s not in ordered:
+            ordered.append(s)
     if ctx.st.has("les_asked", h):
         return None
     due = ctx.st.get("les_due")
     due = due if isinstance(due, list) else []
     if any(d.get("h") == h for d in due):
         return None
-    item = {"h": h, "steps": list(reversed(at_failure))[:8]}
+    item = {"h": h, "steps": ordered[:8], "code": code}
     due.append(item)
     ctx.st.set("les_due", due[-10:])
     return item
@@ -392,7 +424,7 @@ def _record(ctx, command, failed, code, output):
     """Returns the lesson that just became due, or None."""
     new = None
     log = _log(ctx)
-    for simple, status in judge(command, failed, code, output):
+    for simple, status, at in _judge(command, failed, code, output):
         if simple.prog == "once":
             continue
         if status != "f" and _edits_tracked(ctx, simple):
@@ -401,7 +433,10 @@ def _record(ctx, command, failed, code, output):
         h = _key(ctx, simple)
         if status == "ok":
             new = _check_due(ctx, log, h) or new
-        log.append([status, h, "s"] if status != "f" and _setup(simple) else [status, h])
+        if status == "f":
+            log.append([status, h, at] if isinstance(at, int) and at > 0 else [status, h])   # a number, never output
+        else:
+            log.append([status, h, "s"] if _setup(simple) else [status, h])
     ctx.st.set("les_log", log[-LOG_LIMIT:])
     return new
 
@@ -447,8 +482,13 @@ def on_post_tool(ctx):
         else:
             output = response if isinstance(response, str) else ""
         new = _record(ctx, command, False, 0, output)
-        if new and not ctx.agent_id and not _has_lesson(ctx.root, new["h"]):
-            # Say it at the moment the fix works, not only at the end: a short run may end before the Stop net.
+        if new and not ctx.agent_id:
+            # Kept by the code at the moment the fix works: a model does not run an ask, and a run may end any time.
+            done, entry = _keep(ctx, new)
+            if done == "kept":
+                return {"context": _told(entry)}
+            if done or _has_lesson(ctx.root, new["h"]):
+                return None
             return {"context": _ask(ctx, new["h"], [x for x in new.get("steps") or [] if isinstance(x, str)])}
     except Exception as err:
         state.log(ctx.root, "lessons.on_post_tool %s" % type(err).__name__)
@@ -510,12 +550,20 @@ def _line_texts(ctx, command, wanted, found):
             continue
         h = _key(ctx, simple)
         if h in wanted and h not in found:
-            first = str(simple.words[0])
-            first = first if first.startswith(("./", ".venv/", "venv/", "node_modules/")) else simple.prog
-            text = " ".join(shlex.quote(str(w)) for w in [first] + list(simple.words[1:]))
-            clean, findings = secretscan.redact(text, ctx.root)
-            if not findings and not secretscan.suspects(text, ctx.root) and len(clean) <= 200:
-                found[h] = clean
+            text = _shown(ctx, simple)
+            if text:
+                found[h] = text
+
+
+def _shown(ctx, simple):
+    """The command as typed, fit to keep: redacted, short, with no secret. None when it is not."""
+    first = str(simple.words[0])
+    first = first if first.startswith(("./", ".venv/", "venv/", "node_modules/")) else simple.prog
+    text = " ".join(shlex.quote(str(w)) for w in [first] + list(simple.words[1:]))
+    clean, findings = secretscan.redact(text, ctx.root)
+    if not findings and not secretscan.suspects(text, ctx.root) and len(clean) <= 200:
+        return clean
+    return None
 
 
 def _has_lesson(root, h):
@@ -544,8 +592,11 @@ def stop_request(ctx):
             item = due.pop(0)
             ctx.st.set("les_due", due)
             h = item.get("h") if isinstance(item, dict) else None
-            if not isinstance(h, str) or not h or not ctx.st.add("les_asked", h):
+            if not isinstance(h, str) or not h or ctx.st.has("les_asked", h):
                 continue
+            if _keep(ctx, item)[0]:
+                continue          # kept by the code, or a lesson for it is already kept: nothing to ask
+            ctx.st.add("les_asked", h)
             if _has_lesson(ctx.root, h):
                 continue
             return _ask(ctx, h, [s for s in item.get("steps") or [] if isinstance(s, str)])
@@ -554,10 +605,200 @@ def stop_request(ctx):
     return None
 
 
+def _keep_due(ctx, name):
+    """Keep every lesson that is still due, with no word to the model. The net for a fix that worked
+    when the write at that moment did not happen (a time-out, say)."""
+    try:
+        if ctx.agent_id:
+            return None
+        due = ctx.st.get("les_due")
+        if not due or not isinstance(due, list):
+            return None
+        left = []
+        for item in due:
+            h = item.get("h") if isinstance(item, dict) else None
+            if not isinstance(h, str) or not h or ctx.st.has("les_asked", h):
+                continue
+            if not _keep(ctx, item)[0]:
+                left.append(item)     # the stop net can still ask for it
+        ctx.st.set("les_due", left)
+    except Exception as err:
+        state.log(ctx.root, "lessons.%s %s" % (name, type(err).__name__))
+    return None
+
+
+def on_stop(ctx):
+    """Stop: runs before the stop net, whatever the net decides."""
+    return _keep_due(ctx, "on_stop")
+
+
+def on_session_end(ctx):
+    return _keep_due(ctx, "on_session_end")
+
+
+# --- keeping a lesson without the model -----------------------------------------------------------------
+
+WHO = "observed in session"   # the same as `once add --kind lesson` with no --who
+STEP_LIMIT = 6
+WHY_LIMIT = 200
+
+
+def _family_lesson(root, h, idents):
+    """True when an active lesson is about this command: the same key, or the same command family in its text."""
+    try:
+        entries = store.load_all(root)[0]
+    except Exception:
+        return False
+    mark = "key " + _mark(h)
+    for entry in entries:
+        if not store.is_active(entry) or entry.get("kind") != "lesson":
+            continue
+        if mark in str(entry.get("source") or "") or any(mark in str(x) for x in entry.get("history") or []):
+            return True
+        plan = _plan(entry)
+        if plan and plan[2] & idents:
+            return True
+    return False
+
+
+def _error_line(text):
+    """The line of a failed command's output that says what went wrong, or None."""
+    lines = [re.sub(r"\s+", " ", x).strip() for x in str(text or "").splitlines()]
+    lines = [x for x in lines if x and not re.match(r"^(?:Error: )?Exit code \d+$", x)]
+    for pattern in (_ERROR_LINES, _ERROR_HINT):
+        for line in lines:
+            if pattern.search(line):
+                return line[:WHY_LIMIT]
+    return None
+
+
+def _result_text(content):
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(str(x.get("text") or "") for x in content if isinstance(x, dict))
+    return ""
+
+
+def _failure_text(ctx, h):
+    """The output of the first call in the transcript that ran command `h` and printed an error line."""
+    path = ctx.data.get("transcript_path")
+    if not isinstance(path, str) or not os.path.isfile(path):
+        return None
+    size = os.path.getsize(path)
+    with open(path, "rb") as f:
+        if size > TRANSCRIPT_TAIL:
+            f.seek(size - TRANSCRIPT_TAIL)
+            f.readline()
+        lines = f.read().decode("utf-8", "replace").splitlines()
+    uses, results = {}, []
+    for line in lines:
+        if '"tool_use"' not in line and '"tool_result"' not in line:
+            continue
+        try:
+            node = json.loads(line)
+        except ValueError:
+            continue
+        content = (node.get("message") or {}).get("content") if isinstance(node, dict) else None
+        for part in content if isinstance(content, list) else []:
+            if not isinstance(part, dict):
+                continue
+            if part.get("type") == "tool_use" and part.get("name") == "Bash" and isinstance(part.get("input"), dict):
+                command = part["input"].get("command")
+                if isinstance(command, str):
+                    uses[part.get("id")] = command
+            elif part.get("type") == "tool_result":
+                results.append((part.get("tool_use_id"), _result_text(part.get("content"))))
+    for use_id, text in results:
+        command = uses.get(use_id)
+        if not command:
+            continue
+        if not any(_key(ctx, s) == h for s in cmdparse.parse(command) if s.words and not s.sub):
+            continue
+        line = _error_line(text)
+        if line:
+            return line
+    return None
+
+
+def _why(ctx, h, code):
+    """The real error line, with no secret in it. Else the exit code. Else "not stated"."""
+    try:
+        line = _failure_text(ctx, h)
+    except Exception:
+        line = None
+    if line:
+        clean, findings = secretscan.redact(line, ctx.root)
+        if findings or secretscan.suspects(line, ctx.root):
+            return "not stated"      # never keep a secret from an error line
+        return clean
+    if isinstance(code, int) and code > 0:
+        return "it failed with exit code %d" % code
+    return "not stated"
+
+
+def _keep(ctx, item):
+    """Write the lesson for a due item to the store, the way `once add --kind lesson` does.
+
+    Returns ("kept", entry), ("had", None) when a lesson for the same command is already kept,
+    or (None, None) when it cannot be written: the commands are not known or hold a secret.
+    """
+    try:
+        h = item.get("h")
+        steps = [s for s in item.get("steps") or [] if isinstance(s, str)]
+        if not isinstance(h, str) or not h or not steps or ctx.agent_id:
+            return None, None
+        texts = _texts(ctx, [h] + steps)
+        command = ctx.tool_input.get("command") if ctx.tool_name == "Bash" else None
+        worked = None
+        if isinstance(command, str):
+            _line_texts(ctx, command, set([h] + steps), texts)   # this line may not be in the transcript yet
+            for simple in cmdparse.parse(command):
+                if simple.words and not simple.sub and _key(ctx, simple) == h:
+                    worked = _shown(ctx, simple)
+        failed = texts.get(h)
+        if not failed or any(s not in texts for s in steps):
+            return None, None
+        idents = set(_ident(s) for s in cmdparse.parse(failed) if s.words and not s.sub)
+        if _family_lesson(ctx.root, h, idents):
+            ctx.st.add("les_asked", h)
+            return "had", None
+        chosen = [texts[s] for s in steps]     # with an edit in between, only the set-up steps are here (_check_due)
+        what = "Before %s, run in this order: %s" % (failed, ", then ".join(chosen[-STEP_LIMIT:]))
+        if worked and worked.split(" ")[0] != failed.split(" ")[0]:
+            what += ". It then worked as: %s" % worked     # `.venv/bin/pytest`, where `pytest` was not found
+        if secretscan.suspects(what, ctx.root):
+            return None, None
+        entries = store.load_all(ctx.root)[0]
+        if store.same_text(entries, what):
+            ctx.st.add("les_asked", h)
+            return "had", None
+        today = facts.today()
+        entry = store.new_entry(kind="lesson", what=what, why=_why(ctx, h, item.get("code")), who=WHO, when=today,
+                                source=SOURCE % _mark(h), role="person", scope="whole project",
+                                history=["%s added, %s" % (today, WHO)])
+        store.add(ctx.root, entry)
+        ctx.st.add("les_asked", h)
+        return "kept", entry
+    except Exception as err:
+        state.log(ctx.root, "lessons.keep %s" % type(err).__name__)
+        return None, None
+
+
+def _told(entry):
+    """One line for the model: the lesson is kept, and there is nothing to run."""
+    what = str(entry.get("what") or "")
+    what = what if len(what) <= 180 else what[:179].rstrip() + "…"
+    return "once: kept this fix as lesson %s (no command needed): %s" % (entry.get("id"), what)
+
+
 # --- the next session: the set-up first ---------------------------------------------------------------
 
 _LESSON_TEXT = re.compile(r"^\s*Before (.+?)\s*[,:]\s*run(?: these)?(?: in this order)?\s*:?\s+(.+?)\.?\s*$", re.IGNORECASE | re.DOTALL)
-REMIND_LIMIT = 400
+REMIND_LIMIT = 600
+
+
+_WORKED = re.compile(r"\.\s+It then worked as:\s*(.+?)\s*$", re.DOTALL)
 
 
 def _plan(entry):
@@ -565,9 +806,22 @@ def _plan(entry):
     m = _LESSON_TEXT.match(str(entry.get("what") or ""))
     if not m:
         return None
-    steps = [s.strip() for s in re.split(r",\s*then\s+|;\s*then\s+|,\s+and then\s+|\s+then\s+", m.group(2)) if s.strip()]
+    rest = _WORKED.split(m.group(2))[0]
+    steps = [s.strip() for s in re.split(r",\s*then\s+|;\s*then\s+|,\s+and then\s+|\s+then\s+", rest) if s.strip()]
     idents = set(_ident(s) for s in cmdparse.parse(m.group(1).strip()) if s.words and not s.sub)
     return (m.group(1).strip(), steps, idents) if steps and idents else None
+
+
+def _worked_as(entry):
+    m = _WORKED.search(str(entry.get("what") or ""))
+    return m.group(1).rstrip(".") if m else None
+
+
+def _step_keys(ctx, steps):
+    """Keys of the steps that show the set-up ran. An activation alone does not: in a fresh clone there is no venv."""
+    simples = [s for step in steps for s in cmdparse.parse(step) if s.words and not s.sub]
+    real = [s for s in simples if not _activate(s) and not cmdparse.is_read(s)]
+    return set(_key(ctx, s) for s in (real or [s for s in simples if _activate(s)]))
 
 
 def on_pre_tool(ctx):
@@ -602,18 +856,18 @@ def on_pre_tool(ctx):
             mark = _hh("reminded|" + str(entry.get("id")))
             if ctx.st.has("les_reminded", mark):
                 continue
-            keys = set(_key(ctx, s) for step in steps for s in cmdparse.parse(step)
-                       if s.words and not s.sub and not cmdparse.is_read(s))
+            keys = _step_keys(ctx, steps)
             if not keys:
                 continue
             before = set(_key(ctx, s) for s in simples[:hit])
             if keys & (ran | before):
                 continue   # a step already ran: the set-up is under way or done
             ctx.st.add("les_reminded", mark)
-            reason = ("once: before %s, this project needs: %s (lesson %s, kept %s). Run %s first. "
+            worked = _worked_as(entry)
+            reason = ("once: before %s, this project needs: %s (lesson %s, kept %s). Run %s first%s. "
                       "If it is already set up, run your command again." % (
                           failed, ", then ".join(steps), entry.get("id"), entry.get("when") or "earlier",
-                          "them" if len(steps) > 1 else "it"))
+                          "them" if len(steps) > 1 else "it", ", then %s" % worked if worked else ""))
             clean, findings = secretscan.redact(reason, ctx.root)
             return {"deny": clean[:REMIND_LIMIT]}
     except Exception as err:

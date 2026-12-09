@@ -225,7 +225,39 @@ def _new_text(root, text, flag, not_secret):
     clean = (clean or "").strip()
     if not norm(clean) or re.fullmatch(r"[-*+]|\d+[.)]", norm(clean)):
         raise Refused("%s is empty. To take a line out: once doc remove --file <path> --line \"<the exact line>\"" % flag)
+    if _PLACEHOLDER.search(clean) or re.fullmatch(r"<[^<>]*>", norm(clean)):
+        raise Refused("%s is still the example text. Write the real line, with the command that works. Nothing was changed" % flag)
     return clean
+
+
+_PLACEHOLDER = re.compile(r"<(?:the|a) (?:exact |new |real )?line\b[^<>]*>", re.IGNORECASE)
+
+
+def _loose(text):
+    """A line as it is compared when no line matches exactly: no backticks, no bold, one space."""
+    text = norm(text).replace("`", "").replace("**", "")
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _hits(lines, wanted):
+    """(indexes of the lines that match `wanted`, True when the match was loose).
+
+    Exact first. Then loose: the same line without backticks, or a part of a line. A part that is in
+    lines outside a protected block and in lines inside one matches only the lines outside it.
+    """
+    key = norm(wanted)
+    hits = [i for i, line in enumerate(lines) if key and norm(line) == key]
+    if hits:
+        return hits, False
+    key = _loose(wanted)
+    if len(key) < 4 or not re.search(r"\w", key):
+        return [], False
+    hits = [i for i, line in enumerate(lines) if _loose(line) == key]
+    if not hits:
+        hits = [i for i, line in enumerate(lines) if key in _loose(line)]
+        locked = protected_lines(lines)
+        hits = [i for i in hits if i not in locked] or hits
+    return hits, True
 
 
 def _find(root, rel, lines, wanted, at, verb, tail):
@@ -233,7 +265,12 @@ def _find(root, rel, lines, wanted, at, verb, tail):
     key = norm(wanted)
     if not key:
         raise Refused("the line to find is empty. Example: %s" % USAGE)
-    hits = [i for i, line in enumerate(lines) if norm(line) == key]
+    hits, loose = _hits(lines, wanted)
+    if loose and len(hits) > 1 and not at:
+        raise Refused("%d lines of %s hold \"%s\". Run the one you mean: %s" % (
+            len(hits), rel, _show(root, key, 40), " | ".join(
+                "line %d: once doc %s --file %s %s" % (i + 1, verb, _q(rel), tail % _arg(root, norm(lines[i])))
+                for i in hits[:5])))
     if at:
         if at - 1 not in hits:
             where = ("it is at line %s" % ", ".join(str(i + 1) for i in hits)) if hits else "no line matches it"
@@ -362,7 +399,7 @@ def cmd_replace(args, root):
     if norm(a.old) == norm(new):
         raise Refused("--old and --new are the same line. Nothing was changed")
     there = [i for i, line in enumerate(lines) if norm(line) == norm(new)]
-    old_there = any(norm(line) == norm(a.old) for line in lines)
+    old_there = any(i not in there for i in _hits(lines, a.old)[0])
     if there and not old_there:
         return 0, "already done: line %d of %s is \"%s\"" % (there[0] + 1, rel, _show(root, new))
     if there:
@@ -565,12 +602,18 @@ def on_pre_tool(ctx):
             after = _after_edit(ctx, text)
             if after is not None and _segments(after) != _segments(text):
                 return {"deny": PROTECTED_MESSAGE % (rel, shlex.quote(rel))}
+            second = _second_line(ctx, rel, text, after)
+            if second:
+                return {"deny": second}
             return {"context": (
                 "once: %s is an instruction file. Do not edit it to remember something: that goes in the store (once add). "
                 "If the person said a line in it is wrong or outdated, change only that line: "
                 'once doc replace --file %s --old "<the exact line>" --new "<the new line>", then record the fact.'
                 % (rel, shlex.quote(rel)) + _stale_note(ctx.root, rel, text))}
         if tool == "Bash":
+            second = _shell_second_line(ctx, ctx.tool_input.get("command"))
+            if second:
+                return {"deny": second}
             import gate
             act = gate._action(ctx)
             for write in (act.writes if act else []):
@@ -595,8 +638,10 @@ def _stale_note(root, rel, text):
     return "".join(" Line %d is outdated: %s. To fix it: %s" % (f["n"], f["fact"], f["fix"]) for f in found)
 
 
-_COMPLAINT = re.compile(r"outdated|out of date|wrong|stale|dead|does not exist|doesn't exist|doesnt exist|not exist|no longer|"
-                        r"not true|isn't true|broken|incorrect|obsolete|fails", re.IGNORECASE)
+_COMPLAINT = re.compile(r"outdated|out of date|wrong|stale|\bdead\b|does not exist|doesn't exist|doesnt exist|not exist|"
+                        r"no longer|not true|isn't true|broken|incorrect|obsolete|\bfail(?:s|ed|ing)?\b|no such|missing|"
+                        r"not found|not work|n't work|can't find|cannot find|instead|renamed|removed|anymore|any more",
+                        re.IGNORECASE)
 _ABOUT_FILE = re.compile(r"claude\.md|agents\.md|instruction|rules file|\bthe line\b|\bthat line\b|\bthis line\b", re.IGNORECASE)
 
 
@@ -633,51 +678,422 @@ def _dead_lines(root, files=None):
     return out
 
 
-def on_prompt(ctx):
-    """The person says an instruction line is wrong, or names a command it holds that the project does not have.
+# --- a dead line: found from what the person says or from a command that fails, then held until it is fixed -------
+#
+# A dead line is kept in session state as {file, old, new, cmd, tool, name, said, fires}: `old` is the line as
+# `once doc` matches it, `new` the line to put there when the code can tell it (else ""). Each hook that sees one
+# gives the model the whole command, with the real old line from the file. Stop holds the turn at most twice
+# for a line the person said is wrong, while it is still in the file.
 
-    The agent is told, with the command to run in this turn. The Stop net asks again if the line is still there.
-    """
+_TOOL = re.compile(r"(?<![\w/.-])((?:npm|pnpm|yarn|bun) run|npm|pnpm|yarn|bun|make|just)[ \t]+([A-Za-z0-9][\w:.\-]*\w|[A-Za-z0-9])")
+_SPAN = re.compile(r"`([^`\n]{4,200})`")
+_VERSION = re.compile(r"(?<![\w.])\d+(?:\.\d+)+(?![\w])(?!\.\d)")
+_NAMED_VERSION = re.compile(r"(?<![\w'’])([A-Za-z][\w+#-]*)[ \t]+v?(\d+(?:\.\d+)*)(?![\w])(?!\.\d)")
+_CUE = re.compile(r"\b(?:now|need|needs|should|must|use|it's|its|is|upgraded?|moved|switched|bump(?:ed)?|requires?)\b",
+                  re.IGNORECASE)
+_NOT_A_NAME = {"need", "needs", "is", "to", "at", "on", "use", "be", "now", "version", "we", "it", "its", "and", "or", "than",
+               "from", "with", "of", "the", "a", "an", "are", "was", "more", "less", "least", "about", "v", "on", "in",
+               "only", "just", "have", "has", "run", "make", "requires", "require", "upgrade", "line", "lines", "not",
+               "but", "for", "into", "onto", "under", "over", "above", "below", "since", "until", "say", "says", "said"}
+_MISSING = re.compile(r"missing script|no rule to make target|command not found|not found|unknown command|unknown script|"
+                      r"no such|does not exist|unknown target|is not a task", re.IGNORECASE)
+_NEW_HOLE = '"<the line with the command that works>"'
+MAX_FIRES = 2
+
+
+def _files(root):
+    """[(rel, lines, protected indexes)] of the instruction files."""
+    out = []
+    for rel in instruction_files(root)[:6]:
+        try:
+            _, lines = _load(root, rel)
+        except Refused:
+            continue
+        out.append((rel, lines, protected_lines(lines)))
+    return out
+
+
+def _line_cmds(body):
+    """The commands a line names: [{cmd, tool, name}]. A `span` that is no package or make command has no tool."""
+    out, seen = [], set()
+    for m in _TOOL.finditer(body):
+        out.append({"cmd": m.group(0), "tool": m.group(1), "name": m.group(2)})
+        seen.add(m.group(0))
+    for m in _SPAN.finditer(body):
+        span = m.group(1).strip()
+        if len(span) >= 4 and not any(s in span for s in seen):
+            out.append({"cmd": span, "tool": "", "name": ""})
+    return out
+
+
+def _named(cmd, text):
+    return bool(re.search(r"(?<![\w:./-])" + re.escape(cmd) + r"(?![\w:/-])", text or ""))
+
+
+def _related(a, b):
+    """Two script or target names for the same job: docs and build:docs, typecheck and type-check."""
+    a, b = str(a).lower(), str(b).lower()
+    if a == b:
+        return False
+    ja, jb = re.sub(r"[^a-z0-9]", "", a), re.sub(r"[^a-z0-9]", "", b)
+    if ja == jb:
+        return True
+    ta = set(t for t in re.split(r"[^a-z0-9]+", a) if len(t) >= 3)
+    tb = set(t for t in re.split(r"[^a-z0-9]+", b) if len(t) >= 3)
+    if ta & tb:
+        return True
+    short, long_ = sorted((ja, jb), key=len)
+    return len(short) >= 4 and short in long_
+
+
+def _existing(root, tool):
+    """The package scripts or make targets a command of this tool can run here."""
+    family = tool.split()[0]
+    prefix = "make " if family == "make" else "npm run "
+    return [s[len(prefix):] for s in _scripts(root) if s.startswith(prefix)]
+
+
+def _replacement(root, c, text):
+    """The command that should take the dead one's place: named in `text`, or the one related script here."""
+    if not c.get("tool"):
+        return ""
+    family = c["tool"].split()[0]
+    for m in _TOOL.finditer(text or ""):
+        if m.group(1).split()[0] == family and m.group(2) != c["name"]:
+            return "%s %s" % (c["tool"], m.group(2))
+    near = [n for n in _existing(root, c["tool"]) if _related(n, c["name"])]
+    return "%s %s" % (c["tool"], near[0]) if len(near) == 1 else ""
+
+
+def _item(root, rel, lines, i, c, text, said):
+    old = norm(lines[i])
+    new = _replacement(root, c, text)
+    return {"file": rel, "old": old, "new": old.replace(c["cmd"], new, 1) if new else "", "cmd": c["cmd"],
+            "tool": c["tool"], "name": c["name"], "said": said, "fires": 0}
+
+
+def _version_items(root, files, prompt):
+    """The person gives a new version ("we need 3.9 now"): the one line with the old version, and the line with the new."""
+    if not (_COMPLAINT.search(prompt) or _CUE.search(prompt)):
+        return []
+    wanted = []
+    for m in _NAMED_VERSION.finditer(prompt):
+        if m.group(1).lower() not in _NOT_A_NAME and len(m.group(1)) > 1:
+            wanted.append((m.group(1), m.group(2)))
+    wanted += [("", m.group(0)) for m in _VERSION.finditer(prompt)]   # no name: matched by its shape
+    written = set()
+    for _, lines, locked in files:
+        for i, line in enumerate(lines):
+            if i not in locked:
+                written.update(re.findall(r"\d+(?:\.\d+)+", _body(line)))
+    words = set(w.lower() for w in re.findall(r"[A-Za-z][\w+#-]{2,}", prompt))
+    for word, ver in wanted[:6]:
+        if not word and ver in written:
+            continue   # the old version the person quotes, not the new one
+        cands = []
+        for rel, lines, locked in files:
+            for i, line in enumerate(lines):
+                body = _body(line)
+                if i in locked or not body.strip():
+                    continue
+                if word:
+                    found = [v for v in re.finditer(r"(?<![\w])%s[ \t]+v?(\d+(?:\.\d+)*)(?![\w])(?!\.\d)" % re.escape(word),
+                                                    body, re.IGNORECASE)]
+                    olds = [v.group(1) for v in found]
+                else:
+                    olds = [v.group(0) for v in _VERSION.finditer(body) if v.group(0).count(".") == ver.count(".")]
+                if not olds or ver in olds or ver in re.findall(r"\d+(?:\.\d+)*", body):
+                    continue
+                cands.append((rel, lines, i, olds[0]))
+        if len(cands) > 1:   # the line that shares a word with the message, then the one with the same major version
+            cands = [c for c in cands if words & set(w.lower() for w in re.findall(r"[A-Za-z][\w+#-]{2,}",
+                                                                                     _body(c[1][c[2]])))] or cands
+        if len(cands) > 1:
+            cands = [c for c in cands if c[3].split(".")[0] == ver.split(".")[0]] or cands
+        if len(cands) != 1:
+            continue
+        rel, lines, i, old_ver = cands[0]
+        old = norm(lines[i])
+        new = re.sub(r"(?<![\w.])%s(?![\w])(?!\.\d)" % re.escape(old_ver), ver, old, count=1)
+        if new != old:
+            return [{"file": rel, "old": old, "new": new, "cmd": "", "tool": "", "name": "", "said": True, "fires": 0}]
+    return []
+
+
+def _stale_items(root, files, prompt):
+    """The person says a line of an instruction file is wrong without naming its command: the dead ones that fit."""
+    dead = []
+    for rel, lines, locked in files:
+        for i, line in enumerate(lines):
+            if i in locked:
+                continue
+            for c in _line_cmds(_body(line)):
+                if c["tool"] and (" run" in c["tool"] or c["tool"] == "make"):
+                    have = _existing(root, c["tool"])
+                    if have and c["name"] not in have:
+                        dead.append((rel, lines, i, c))
+                        break
+    if not dead:
+        return []
+    asked = [m for m in _TOOL.finditer(prompt)]
+    pick = [d for d in dead if any(m.group(1).split()[0] == d[3]["tool"].split()[0] and _related(m.group(2), d[3]["name"])
+                                   for m in asked)]
+    if not pick:
+        words = set(w.lower() for w in re.findall(r"[A-Za-z][\w-]{2,}", prompt))
+        pick = [d for d in dead if words & set(t for t in re.split(r"[^a-z0-9]+", d[3]["name"].lower()) if len(t) >= 3)]
+    return [_item(root, rel, lines, i, c, prompt, True) for rel, lines, i, c in (pick or dead)[:3]]
+
+
+def _said(root, prompt):
+    """The dead lines the person's message points at."""
+    files = _files(root)
+    found = []
+    if _COMPLAINT.search(prompt):
+        for rel, lines, locked in files:
+            for i, line in enumerate(lines):
+                if i in locked:
+                    continue
+                for c in _line_cmds(_body(line)):
+                    if _named(c["cmd"], prompt):
+                        found.append(_item(root, rel, lines, i, c, prompt, True))
+                        break
+    if not found:
+        found = _version_items(root, files, prompt)
+    if not found and _COMPLAINT.search(prompt) and _ABOUT_FILE.search(prompt):
+        found = _stale_items(root, files, prompt)
+    return found[:3]
+
+
+def _pending(ctx):
+    items = ctx.st.get("doc_dead")
+    if not isinstance(items, list):
+        return []
+    return [x for x in items if isinstance(x, dict) and isinstance(x.get("file"), str) and isinstance(x.get("old"), str)]
+
+
+def _remember(ctx, found):
+    items = _pending(ctx)
+    for f in found:
+        same = next((x for x in items if x["file"] == f["file"] and x["old"] == f["old"]), None)
+        if same is None:
+            items.append(f)
+            continue
+        same["said"] = bool(same.get("said") or f.get("said"))
+        if f.get("new"):
+            same["new"] = f["new"]
+    ctx.st.set("doc_dead", items[-6:])
+
+
+def _where(root, item):
+    """(line index of the dead line, line index of its new line), each None when not in the file."""
+    try:
+        _, lines = _load(root, item["file"])
+    except Refused:
+        return None, None
+    locked = protected_lines(lines)
+    old = next((i for i, l in enumerate(lines) if i not in locked and norm(l) == item["old"]), None)
+    new = next((i for i, l in enumerate(lines) if item.get("new") and norm(l) == item["new"]), None)
+    return old, new
+
+
+def _command(root, item, new_at=None, new=None):
+    """The whole command that fixes the dead line: replace it, or take it out when the new line is already there."""
+    rel = _q(item["file"])
+    if new_at is not None:
+        return "once doc remove --file %s --line %s" % (rel, _arg(root, item["old"]))
+    new = new or item.get("new")
+    return "once doc replace --file %s --old %s --new %s" % (rel, _arg(root, item["old"]), _q(new) if new else _NEW_HOLE)
+
+
+def _have(root, items):
+    """What to say when the new line is not known: the commands that exist here."""
+    if all(x.get("new") for x in items):
+        return ""
+    have = _scripts(root)
+    return (" Commands that exist here: %s. Put the one that works in --new." % ", ".join(have[:10])) if have else ""
+
+
+def on_prompt(ctx):
+    """The person says an instruction line is wrong: the model gets the one command that fixes it, in this turn."""
     prompt = str(ctx.data.get("prompt") or "")
     if not prompt or len(prompt) > 4000:
         return None
     try:
-        dead = _dead_lines(ctx.root)
-        if not dead:
-            return None
-        named = [d for d in dead if d["cmd"] and d["cmd"] in prompt]
-        found = named or ([d for d in dead][:3] if _COMPLAINT.search(prompt) and _ABOUT_FILE.search(prompt) else [])
+        found = _said(ctx.root, prompt)
         if not found:
             return None
-        found = found[:3]
-        have = _scripts(ctx.root)
-        lines = []
-        for d in found:
-            lines.append("line %d of %s: %s. Run: %s" % (d["n"], d["file"], d["fact"], d["fix"]))
-        text = ("once: the person says an instruction line is wrong, and the project agrees. In this turn, before you answer, fix "
-                "that line, and only that line. " + " | ".join(lines) +
-                (". Commands that exist here: %s. Put one of them in the new line; if none fits, run once doc remove instead"
-                 % ", ".join(have[:10]) if have else "") + ". Then record the fact with once add.")
-        ctx.st.set("doc_due", [{"file": d["file"], "cmd": d["cmd"]} for d in found])
-        return {"context": text}
+        _remember(ctx, found)
+        lines = ["once: the person says an instruction line is wrong. In this turn, before you answer, change that line "
+                 "and only that line, with the command below (this goes before any note that says to change nothing). "
+                 "Do not edit the file by hand and do not add a second line. Then record the fact with once add.%s"
+                 % _have(ctx.root, found)]
+        for f in found:
+            at = _where(ctx.root, f)[0]
+            lines.append("line %d of %s, \"%s\": %s" % ((at or 0) + 1, f["file"], _show(ctx.root, f["old"], 60),
+                                                       _command(ctx.root, f)))
+        return {"context": "\n".join(lines)}
     except Exception:
         return None
 
 
 def stop_request(ctx):
-    """At Stop: the person said a line was wrong and it is still there. Once."""
+    """Kept for the stop net of capture.py. The dead line is held by on_stop here, so this asks nothing."""
+    return None
+
+
+def _repeat():
     try:
-        due = ctx.st.get("doc_due")
-        if not due or not isinstance(due, list):
+        import capture
+        return capture.REPEAT
+    except Exception:
+        return "Check by once, not an error: give your complete previous answer again in full."
+
+
+def on_stop(ctx):
+    """The person said a line is wrong, and it is still in the file: hold the turn, at most twice for that line."""
+    try:
+        if ctx.agent_id or ctx.permission_mode == "plan":
             return None
-        ctx.st.set("doc_due", [])
-        for item in due:
-            for d in _dead_lines(ctx.root, [item.get("file")]):
-                if d["cmd"] == item.get("cmd"):
-                    return ("the person said line %d of %s is wrong, and it is still there. Run now: %s  (give the line a "
-                            "command that works: %s)" % (d["n"], d["file"], d["fix"], ", ".join(_scripts(ctx.root)[:8]) or "none found"))
+        items = _pending(ctx)
+        if not items:
+            return None
+        keep, ask = [], None
+        for item in items:
+            old_at, new_at = _where(ctx.root, item)
+            if old_at is None:
+                continue   # fixed, or taken out
+            keep.append(item)
+            fires = item.get("fires") if isinstance(item.get("fires"), int) else MAX_FIRES
+            if ask is None and item.get("said") and fires < MAX_FIRES:
+                item["fires"] = fires + 1
+                ask = ("the person said line %d of %s is wrong, and it is still there. Change only that line.%s Run now: %s"
+                       % (old_at + 1, item["file"], _have(ctx.root, [item]), _command(ctx.root, item, new_at)))
+        ctx.st.set("doc_dead", keep)
+        if not ask:
+            return None
+        state.turn(ctx.st)["continued"] = True   # the stop net of capture.py does not ask again at this stop
+        return {"block": "%s Before that: %s" % (_repeat(), ask)}
     except Exception:
         return None
+
+
+def on_tool_failure(ctx):
+    """A command that an instruction line names fails because the project does not have it: that line is dead."""
+    try:
+        if ctx.tool_name != "Bash":
+            return None
+        command, error = ctx.tool_input.get("command"), ctx.data.get("error")
+        if not isinstance(command, str) or not isinstance(error, str) or not _MISSING.search(error):
+            return None
+        found = []
+        for rel, lines, locked in _files(ctx.root):
+            for i, line in enumerate(lines):
+                if i in locked:
+                    continue
+                for c in _line_cmds(_body(line)):
+                    if c["tool"] and _named(c["cmd"], command) and c["name"] in error:
+                        found.append(_item(ctx.root, rel, lines, i, c, "", False))
+                        break
+        if not found:
+            return None
+        found = found[:2]
+        _remember(ctx, found)
+        return {"context": "\n".join(
+            "once: `%s` failed, and line %d of %s says to run it. Fix that line, and only that line.%s Run: %s"
+            % (f["cmd"], _where(ctx.root, f)[0] + 1, f["file"], _have(ctx.root, [f]), _command(ctx.root, f)) for f in found)}
+    except Exception:
+        return None
+
+
+def on_post_tool(ctx):
+    """After an edit or a command: forget a dead line that is gone, and say what is left to do with one that is not."""
+    try:
+        if ctx.tool_name not in ("Edit", "Write", "MultiEdit", "Bash"):
+            return None
+        items = _pending(ctx)
+        if not items:
+            return None
+        command = ctx.tool_input.get("command") if ctx.tool_name == "Bash" else ""
+        keep, notes = [], []
+        for item in items:
+            old_at, new_at = _where(ctx.root, item)
+            if old_at is None:
+                continue
+            keep.append(item)
+            if new_at is not None:
+                notes.append("once: %s now holds the old line %d and the new line %d. Take the old one out: %s"
+                             % (item["file"], old_at + 1, new_at + 1, _command(ctx.root, item, new_at)))
+            elif not item.get("new") and item.get("tool") and isinstance(command, str):
+                family = item["tool"].split()[0]
+                for m in _TOOL.finditer(command):
+                    if m.group(1).split()[0] == family and _related(m.group(2), item["name"]):
+                        item["new"] = item["old"].replace(item["cmd"], "%s %s" % (item["tool"], m.group(2)), 1)
+                        notes.append("once: `%s %s` works, so line %d of %s should say it. Change only that line: %s"
+                                     % (item["tool"], m.group(2), old_at + 1, item["file"], _command(ctx.root, item)))
+                        break
+        ctx.st.set("doc_dead", keep)
+        return {"context": "\n".join(notes)} if notes else None
+    except Exception:
+        return None
+
+
+def _second_line(ctx, rel, before, after):
+    """The deny text for an edit that keeps a dead line and adds another line like it, or None."""
+    items = [x for x in _pending(ctx) if x["file"] == rel]
+    if not items or after is None:
+        return None
+    lines = split_lines(after)
+    locked = protected_lines(lines)
+    count = {}
+    for line in split_lines(before):
+        count[norm(line)] = count.get(norm(line), 0) + 1
+    added = []
+    for line in lines:
+        key = norm(line)
+        if count.get(key):
+            count[key] -= 1
+        elif key:
+            added.append(key)
+    for item in items:
+        at = next((i for i, l in enumerate(lines) if i not in locked and norm(l) == item["old"]), None)
+        if at is None:
+            continue
+        like = [a for a in added if a == item.get("new") or difflib.SequenceMatcher(None, a, item["old"]).ratio() >= 0.5]
+        if like:
+            return ("once: line %d of %s is the outdated line, and this edit keeps it and adds another. Replace it "
+                    "instead, and change nothing else: %s" % (at + 1, rel, _command(ctx.root, item, new=item.get("new") or like[0])))
+    return None
+
+
+def _shell_second_line(ctx, command):
+    """The deny text for `once doc add` or an append (>>, tee -a) to a file that still holds a dead line, or None."""
+    items = _pending(ctx)
+    if not items or not isinstance(command, str):
+        return None
+    targets = []
+    try:
+        import hooks
+        found = hooks.once_calls(command)
+    except Exception:
+        found = None
+    for args in (found[0] if found else []):
+        if args[:2] == ["doc", "add"]:
+            try:
+                a = _parser("add", "--line", "--after").parse_args(args[2:])
+            except Refused:
+                continue
+            targets.append((a.file or "CLAUDE.md", a.line))
+    for m in re.finditer(r"(?:>>|\btee\s+(?:-a|--append)\s+)\s*['\"]?([^\s'\";|&<>]+)", command):
+        targets.append((m.group(1), None))
+    for path, line in targets:
+        rel = facts.relpath(ctx.root, path, cwd=ctx.cwd)
+        for item in items:
+            if item["file"] != rel:
+                continue
+            at = _where(ctx.root, item)[0]
+            if at is not None:
+                return ("once: line %d of %s is the outdated line. Adding a line leaves it there. Replace it instead, "
+                        "and change nothing else: %s" % (at + 1, rel, _command(ctx.root, item, new=item.get("new") or line)))
     return None
 
 

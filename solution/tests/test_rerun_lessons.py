@@ -3,7 +3,6 @@ and the next session runs the set-up before the tests."""
 import os
 
 from test_lessons import LessonCase
-import cli
 import hooks
 import lessons
 import store
@@ -22,12 +21,13 @@ class FlaskCase(LessonCase):
         return hooks.dispatch("PreToolUse", self.data("Bash", {"command": command}, **extra))
 
     def keep(self, answer):
-        """Run the pre-filled line the model was given, the way a small model would."""
+        """The code kept the lesson by itself when the fix worked, and told the model in one line. Its text."""
         text = answer["hookSpecificOutput"]["additionalContext"]
-        line = text[text.index("once add"):].split("\n")[0]
-        code, out = cli.run_line(line.replace("<the real error, one line>", "No module named flask"), self.root)
-        self.assertEqual(code, 0, out)
-        return line
+        self.assertNotIn("once add", text)              # nothing for the model to run
+        kept = self.lessons_kept()
+        self.assertEqual(len(kept), 1)
+        self.assertIn(kept[0]["id"], text)
+        return kept[0]["what"]
 
     def lessons_kept(self):
         return [e for e in store.load_all(self.root)[0] if store.is_active(e) and e.get("kind") == "lesson"]
@@ -42,8 +42,7 @@ class Reproduction(FlaskCase):
         self.failed(fail, output, code=code)
         self.ok(SETUP, "Successfully installed flask")
         answer = self.ok(retry, "42 passed in 1.2s")
-        self.assertIn("once add --kind lesson", self.reminder(answer), "the ask comes when the fix works")
-        line = self.keep(answer)
+        line = self.keep(answer)                               # kept when the fix works
         self.assertNotIn("<the commands", line)                # fully pre-filled
         self.assertIn("python -m venv .venv", line)
         self.assertIn("pip install -e .", line)
@@ -75,16 +74,14 @@ class Reproduction(FlaskCase):
     def test_install_and_retry_in_one_line(self):
         self.failed("pytest", NOT_FOUND, code=127)
         answer = self.ok("pip install -e . && pip install pytest && pytest tests/ -q", "3 passed")
-        self.assertIn("pip install -e .", self.reminder(answer))
-        self.keep(answer)
-        self.assertEqual(len(self.lessons_kept()), 1)
+        self.assertIn("pip install -e .", self.keep(answer))
 
     def test_an_edit_in_between_does_not_cancel_an_install(self):
         self.failed("python -m pytest", NO_FLASK)
         self.edit("src/flask/app.py")                          # the task also asked for a code change
         self.ok(SETUP)
         answer = self.ok("python -m pytest tests", "42 passed")
-        self.assertIn("pip install -e .", self.reminder(answer))
+        self.assertIn("pip install -e .", self.keep(answer))
 
     def test_steps_already_run_in_session_two_mean_no_reminder(self):
         self.failed("python -m pytest", NO_FLASK)

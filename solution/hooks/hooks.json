@@ -101,6 +101,20 @@
           }
         ]
       }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/run.sh",
+            "args": [
+              "SessionEnd"
+            ],
+            "timeout": 10
+          }
+        ]
+      }
     ]
   }
 }

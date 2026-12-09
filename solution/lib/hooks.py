@@ -48,8 +48,8 @@ HANDLERS = {
         "deliver:on_subagent_start",
     ],
     "UserPromptSubmit": [
-        "expire:on_prompt",
         "docs:on_prompt",
+        "expire:on_prompt",
         "capture:on_prompt",
         "deliver:on_prompt",
     ],
@@ -64,13 +64,20 @@ HANDLERS = {
     "PostToolUse": [
         "lessons:on_post_tool",
         "gate:on_post_tool",
+        "docs:on_post_tool",
     ],
     "PostToolUseFailure": [
         "lessons:on_tool_failure",
         "gate:on_tool_failure",
+        "docs:on_tool_failure",
     ],
     "Stop": [
+        "lessons:on_stop",
+        "docs:on_stop",
         "capture:on_stop",
+    ],
+    "SessionEnd": [
+        "lessons:on_session_end",
     ],
 }
 
